@@ -1,0 +1,59 @@
+import fs from 'node:fs/promises';
+import { contained, identifier } from './paths.mjs';
+import { lock, readText } from './files.mjs';
+import { requireThat, UGError } from './errors.mjs';
+import { clean } from './output.mjs';
+
+const types=['reserve','settle','release','uncertain','cache_hit'];
+const group=e=>`${e.runId}:${e.batch}:${e.attempt}`;
+function validateEvent(e) {
+  identifier(e.runId);
+  requireThat(types.includes(e.type)&&Number.isFinite(e.usd)&&e.usd>=0&&Number.isSafeInteger(e.batch)&&e.batch>=0&&Number.isSafeInteger(e.attempt)&&e.attempt>=0,'invalid ledger counters');
+  requireThat(e.eventId===`${group(e)}:${e.type}`&&typeof e.ts==='string'&&Number.isFinite(Date.parse(e.ts))&&typeof e.model==='string'&&['client','non-client'].includes(e.privacy),'invalid ledger identity');
+  if(e.usage)requireThat(Object.keys(e.usage).every(k=>['inputTokens','outputTokens','thinkingTokens','toolTokens'].includes(k))&&Object.values(e.usage).every(n=>n===null||Number.isSafeInteger(n)&&n>=0),'invalid ledger usage');
+}
+/** Read the append-only journal; malformed accounting is never treated as zero spend. */
+export async function readLedger(ctx) {
+  const file=await contained(ctx.root,ctx.dir,'ledger.jsonl');
+  let text;try{text=await readText(file,64*1024*1024);}catch(e){if(e.code==='ENOENT')return [];throw e;}
+  return text.split('\n').filter(Boolean).map(line=>{const event=JSON.parse(line);validateEvent(event);return event;});
+}
+/** Calculate each reservation once, using its single terminal outcome. */
+export function totals(events,{day,runId,since}={}) {
+  const groups=new Map();
+  for(const e of events)if(e.type!=='cache_hit') {const k=group(e),r=groups.get(k)??{};r[e.type]=e;groups.set(k,r);}
+  const out={reservedUsd:0,settledUsd:0,uncertainUsd:0,totalUsd:0};
+  for(const r of groups.values()) {
+    const e=r.settle??r.uncertain??r.release??r.reserve;if(!e||runId&&e.runId!==runId||day&&e.ts.slice(0,10)!==day||since&&e.ts<since)continue;
+    if(e.type==='settle')out.settledUsd+=e.usd;else if(e.type==='uncertain')out.uncertainUsd+=e.usd;else if(e.type==='reserve')out.reservedUsd+=e.usd;
+  }
+  out.totalUsd=out.reservedUsd+out.settledUsd+out.uncertainUsd;return out;
+}
+async function append(ctx,event) {
+  const file=await contained(ctx.root,ctx.dir,'ledger.jsonl'),h=await fs.open(file,'a',0o600);
+  try {await h.writeFile(JSON.stringify(clean(event))+'\n');await h.sync();}finally{await h.close();}
+}
+/** Atomically admit or resolve an attempt; duplicate outcomes are idempotent. */
+export async function ledgerEvent(ctx,raw,{perRun=Infinity,perDay=Infinity}={}) {
+  requireThat(types.includes(raw.type)&&Number.isFinite(raw.usd)&&raw.usd>=0,'invalid ledger event');
+  return lock(ctx.root,await contained(ctx.root,ctx.dir,'ledger.lock'),async()=>{
+    const events=await readLedger(ctx),event={eventId:`${raw.runId}:${raw.batch??0}:${raw.attempt??0}:${raw.type}`,ts:new Date().toISOString(),runId:raw.runId,batch:raw.batch??0,attempt:raw.attempt??0,type:raw.type,model:raw.model,privacy:raw.privacy,usd:raw.usd};
+    if(raw.usage)event.usage=Object.fromEntries(['inputTokens','outputTokens','thinkingTokens','toolTokens'].map(k=>[k,raw.usage[k]??null]));
+    validateEvent(event);
+    const existing=events.find(e=>e.eventId===event.eventId);if(existing)return existing;
+    const related=events.filter(e=>group(e)===group(event));
+    if(event.type==='reserve') {
+      requireThat(!related.length,'attempt already exists');
+      if(totals(events,{runId:raw.runId}).totalUsd+raw.usd>perRun+1e-12||totals(events,{day:event.ts.slice(0,10)}).totalUsd+raw.usd>perDay+1e-12)throw new UGError('budget','reservation exceeds run or UTC daily budget',3);
+    } else if(event.type!=='cache_hit') {
+      requireThat(related.some(e=>e.type==='reserve'),'missing reservation');
+      const outcome=related.find(e=>['settle','release','uncertain'].includes(e.type));if(outcome)return outcome;
+    }
+    await append(ctx,event);return event;
+  });
+}
+/** Resolve orphaned reservations as uncertain, exactly once. */
+export async function recoverReservations(ctx,runId) {
+  const events=await readLedger(ctx);
+  for(const e of events.filter(e=>e.runId===runId&&e.type==='reserve'))await ledgerEvent(ctx,{...e,type:'uncertain'});
+}

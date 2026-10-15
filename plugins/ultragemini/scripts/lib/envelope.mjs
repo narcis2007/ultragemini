@@ -1,0 +1,7 @@
+import { zeroUsage } from './usage.mjs';
+export const RUNNER_VERSION='0.1.0';
+/** Build a new invocation envelope; cached envelopes are never reused. */
+export function envelope(r={},runId,policy,{result,timeMap={},usage=zeroUsage(),cachedUsage=null,cost={settledUsd:0,uncertainUsd:0},cache={hit:false},attempts=0,started=Date.now(),warnings=[],modelVersion,error}={}) {
+  const cancelled=error?.kind==='cancelled',refused=error?.exitCode===3;
+  return {ultragemini:1,runnerVersion:RUNNER_VERSION,...(runId?{runId}:{}),label:r.label??'',meta:r.meta??{},kind:r.kind,preset:r.preset,ok:!error,state:error?(cancelled?'cancelled':refused?'refused':error.kind==='timeout'?'timeout':'failed'):'done',...(error?{error:{kind:error.kind??'execution',retryable:error.retryable??false,message:String(error.message).slice(0,500),provider:error.provider??{}}}:{result}),warnings,timeMap,provenance:{model:r.model,modelVersion,fps:r.fps,mediaResolution:r.mediaResolution,thinking:r.thinking,samplingIntervalSec:r.fps?1/r.fps:null,timestampResolutionSec:r.kind==='transcribe'?0.1:1,accuracy:'unverified',media:(r.media??[]).map(m=>({id:m.id,sha256:timeMap[m.id]?.sourceSha256,window:[m.startSec,m.endSec],recipe:timeMap[m.id]?.recipe})),cache,attempts,durationMs:Date.now()-started,policy:{projectId:policy?.projectId,privacy:r.privacy,billing:'operator-declared'},usage,cachedUsage,costUsd:{estimated:cost.settledUsd,uncertain:cost.uncertainUsd,priceTable:'2026-10-15',note:'estimate, not a billing limit'}}};
+}

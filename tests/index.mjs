@@ -1,0 +1,7 @@
+// Entry point for Node versions that resolve an explicit test directory as a module.
+import './package.test.mjs';
+import './request.test.mjs';
+import './schema-time.test.mjs';
+import './classify-models.test.mjs';
+import './storage.test.mjs';
+import './pipeline.test.mjs';

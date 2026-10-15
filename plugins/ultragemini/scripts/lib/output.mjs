@@ -1,0 +1,41 @@
+import path from 'node:path';
+import { randomUUID } from 'node:crypto';
+
+const secrets = new Set();
+/** Register a secret before reading or persisting user-controlled data. */
+export function addSecrets(...values) {
+  for (const value of values.flat()) if (typeof value === 'string' && value) secrets.add(value);
+}
+/** Redact credentials and resumable-session URLs from every output channel. */
+export function redact(text) {
+  let result = String(text);
+  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) result = result.split(secret).join('[REDACTED]');
+  return result.replace(/https?:\/\/[^\s"<>\\]*(?:upload|resumable)[^\s"<>\\]*/gi, '[REDACTED_UPLOAD_URL]');
+}
+/** Redact JSON keys and values without corrupting JSON escapes. */
+export function clean(value) {
+  if (typeof value === 'string') return redact(value);
+  if (Array.isArray(value)) return value.map(clean);
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([k,v]) => [redact(k), clean(v)]));
+  return value;
+}
+/** Write at most 2,000 stderr characters over the whole process. */
+let stderrChars = 0;
+export function diagnostic(value) {
+  const text = redact(value).slice(0, Math.max(0, 1999 - stderrChars));
+  if (text) { process.stderr.write(text + '\n'); stderrChars += text.length + 1; }
+}
+/** Compact every state, preserving the full redacted envelope in a contained file. */
+export async function compact(envelope, { root, runDir, write } = {}) {
+  const full = clean(envelope), serialized = JSON.stringify(full);
+  if (serialized.length < 7999) return full;
+  const file = path.join(runDir ?? path.join(root, 'output'), `${runDir ? 'result' : randomUUID()}.json`);
+  await write(file, full);
+  const small = Object.fromEntries(['ultragemini','runnerVersion','ok','state','runId','kind'].filter(k => full[k] !== undefined).map(k => [k,full[k]]));
+  if (full.error) small.error = { kind: full.error.kind, retryable: full.error.retryable, message: full.error.message?.slice(0,500) };
+  return { ...small, paged: { file, chars: serialized.length }, ...(!full.ok ? { detailFile: file } : {}) };
+}
+/** Emit exactly one bounded JSON line. */
+export async function emit(envelope, options) {
+  process.stdout.write(JSON.stringify(await compact(envelope, options)) + '\n');
+}

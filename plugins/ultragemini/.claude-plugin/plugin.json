@@ -1,0 +1,8 @@
+{
+  "name": "ultragemini",
+  "version": "0.1.0",
+  "description": "Policy-gated Gemini media analysis. Milestone 1: offline core.",
+  "author": { "name": "Narcis Ciobotariu" },
+  "license": "Apache-2.0",
+  "keywords": ["gemini", "video", "audio"]
+}

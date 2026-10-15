@@ -1,0 +1,6 @@
+{
+  "name": "ultragemini",
+  "description": "Gemini media analysis for Claude Code.",
+  "owner": { "name": "Narcis Ciobotariu" },
+  "plugins": [{ "name": "ultragemini", "source": "./plugins/ultragemini", "description": "Policy-gated media analysis runner.", "category": "workflow", "license": "Apache-2.0" }]
+}

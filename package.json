@@ -1,0 +1,9 @@
+{
+  "name": "ultragemini",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=18" },
+  "scripts": { "test": "node --test tests/", "check": "node tools/check.mjs" },
+  "license": "Apache-2.0"
+}

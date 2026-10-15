@@ -1,0 +1,77 @@
+import { requireThat, strict, choice, UGError } from './errors.mjs';
+
+/** Parse an RFC6901-style pointer, with array wildcard support. */
+export function segments(pointer) {
+  requireThat(typeof pointer==='string' && pointer.startsWith('/') && pointer.length<=512 && !/~(?![01])/u.test(pointer),'invalid time pointer');
+  const parts=pointer.slice(1).split('/').map(s=>s.replaceAll('~1','/').replaceAll('~0','~'));
+  requireThat(parts.length<=16 && parts.every(s=>s && !['__proto__','constructor','prototype'].includes(s)),'unsafe time pointer');return parts;
+}
+/** Validate associations and reject overlapping mappings. */
+export function validateBindings(bindings,ids) {
+  requireThat(Array.isArray(bindings)&&bindings.length<=400,'invalid timeBindings');const paths=[];
+  for(const b of bindings) {
+    strict(b,['path','kind','media'],'binding');const p=segments(b.path); choice(b.kind,['point','rangeStart','rangeEnd','duration'],'binding kind');
+    requireThat(!paths.some(q=>q.length===p.length&&q.every((s,i)=>s===p[i]||s==='*'||p[i]==='*')),'overlapping time bindings');paths.push(p);
+    strict(b.media,['fixed','pointer'],'binding media');requireThat(Object.keys(b.media).length===1,'exactly one media association required');
+    if(b.media.fixed!==undefined) requireThat(ids.includes(b.media.fixed),'unknown binding media id');
+    else {const q=segments(b.media.pointer); const last=p.lastIndexOf('*');requireThat(q.lastIndexOf('*')===last && p.slice(0,last+1).every((s,i)=>s===q[i]),'pointer must share wildcard prefix');}
+  } return bindings;
+}
+/** Remove source-coordinate bounds from provider schemas at declared time fields. */
+export function providerSchema(schema,bindings=[]) {
+  const out=JSON.parse(JSON.stringify(schema));
+  const descend=(s,parts)=>{
+    if(!s)return;
+    if(s.anyOf) for(const option of s.anyOf) descend(option,parts);
+    if(!parts.length) {delete s.minimum;delete s.maximum;return;}
+    const [head,...rest]=parts; descend(head==='*'?s.items:s.properties?.[head],rest);
+  };
+  for(const b of bindings) descend(out,segments(b.path)); return out;
+}
+function matches(root,parts,trail=[],wild=[]){
+  if(!parts.length)return [{trail,wild}];
+  const [part,...rest]=parts;
+  if(part==='*')return Array.isArray(root)?root.flatMap((x,i)=>matches(x,rest,[...trail,String(i)],[...wild,String(i)])):[];
+  return root!==null&&typeof root==='object'&&Object.hasOwn(root,part)?matches(root[part],rest,[...trail,part],wild):[];
+}
+const get=(value,parts)=>parts.reduce((v,k)=>v!==null&&typeof v==='object'&&Object.hasOwn(v,k)?v[k]:undefined,value);
+const tolerance=m=>Math.max(m.proxyVideoFps?1/m.proxyVideoFps:0,m.audioSampleRate?1024/m.audioSampleRate:0,0.02);
+const fail=message=>{throw new UGError('semantic_invalid',message);};
+/** Check declared times and associations; map a clone once, or revalidate source times. */
+export function mapTimes(analysis,bindings,timeMap,{mapped=false,kind,ids=Object.keys(timeMap)}={}) {
+  const out=JSON.parse(JSON.stringify(analysis)),warnings=[],ranges=new Map(),visited=new Set();
+  for(const id of ids) {
+    const m=timeMap[id];
+    if(!m||!['windowStartSec','windowEndSec','proxyDurationSec'].every(k=>Number.isFinite(m[k]))||m.windowStartSec<0||m.windowEndSec<=m.windowStartSec||m.proxyDurationSec<=0)fail('invalid time map bounds');
+    if(m.proxyVideoFps!==undefined&&(!Number.isFinite(m.proxyVideoFps)||m.proxyVideoFps<=0)||m.audioSampleRate!==undefined&&(!Number.isFinite(m.audioSampleRate)||m.audioSampleRate<=0))fail('invalid time map sampling');
+  }
+  for(const b of bindings)if(b.media.pointer)for(const {trail}of matches(out,segments(b.media.pointer)))if(!ids.includes(get(out,trail)))fail('unknown media reference');
+  for(const b of bindings) for(const {trail,wild} of matches(out,segments(b.path))) {
+    const key=JSON.stringify(trail); if(visited.has(key)) fail('time field mapped twice'); visited.add(key);
+    const v=get(out,trail); if(v===null||v===undefined)continue;
+    let wi=0; const id=b.media.fixed??get(out,segments(b.media.pointer).map(s=>s==='*'?wild[wi++]:s)),m=timeMap[id];
+    if(!ids.includes(id)||!m)fail('unknown media id');if(!Number.isFinite(v))fail('time must be finite');
+    if(m.slowdownFactor!==undefined&&m.slowdownFactor!==1)fail('unsupported slowdown factor');
+    const tol=tolerance(m),lo=mapped&&b.kind!=='duration'?m.windowStartSec:0,hi=b.kind==='duration'?m.proxyDurationSec:mapped?m.windowEndSec:m.proxyDurationSec;
+    if(v<lo-tol||v>hi+tol)fail('time outside requested window');
+    const clamped=Math.max(lo,Math.min(hi,v));if(v!==clamped)warnings.push({code:'time_clamped',detail:b.path});
+    const result=clamped+(mapped||b.kind==='duration'?0:m.windowStartSec);
+    if(b.kind!=='duration'&&(result<m.windowStartSec-tol||result>m.windowEndSec+tol))fail('mapped time outside source window');
+    get(out,trail.slice(0,-1))[trail.at(-1)]=result;
+    if(b.kind==='rangeStart'||b.kind==='rangeEnd') {const rkey=JSON.stringify(trail.slice(0,-1)),r=ranges.get(rkey)??{};r[b.kind]=result;r[b.kind+'Raw']=v;ranges.set(rkey,r);}
+  }
+  for(const r of ranges.values())if(r.rangeStart!==undefined&&r.rangeEnd!==undefined&&(r.rangeStart>r.rangeEnd||r.rangeStartRaw>r.rangeEndRaw))fail('range start exceeds end');
+  const visit=value=>{
+    if(value&&typeof value==='object') {
+      for(const [k,v] of Object.entries(value)) {if(['clip_id','media_id','mediaId'].includes(k)&&!ids.includes(v))fail('unknown media reference');visit(v);}
+    }
+  };visit(out);
+  if(kind==='inventory') {
+    const records=out.clips??out.inventory??(Array.isArray(out)?out:null);if(!Array.isArray(records))fail('inventory records missing');
+    const actual=records.map(r=>r.id??r.clip_id);if(new Set(actual).size!==actual.length||actual.length!==ids.length||!actual.every(id=>ids.includes(id)))fail('inventory coverage or duplicate ids');
+  }
+  if(kind==='transcribe'&&Array.isArray(out.words)) {
+    let prior=-Infinity;for(const w of out.words) {const start=w.start_s??w.startSec??w.start; if(!Number.isFinite(start)||start<prior-0.05)fail('decreasing word starts');prior=start;}
+  }
+  return {analysis:out,warnings};
+}
