@@ -1,0 +1,14 @@
+{
+  "projectRoot": "<absolute-project-root>",
+  "privacy": "client",
+  "cache": "use",
+  "media": [
+    {
+      "id": "speech",
+      "path": "<original-media-file>",
+      "role": "audio"
+    }
+  ],
+  "kind": "transcribe",
+  "language": "en-US"
+}

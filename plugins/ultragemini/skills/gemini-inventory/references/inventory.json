@@ -1,0 +1,19 @@
+{
+  "projectRoot": "<absolute-project-root>",
+  "privacy": "client",
+  "cache": "use",
+  "media": [
+    {
+      "id": "clip-01",
+      "path": "<original-media-file>",
+      "role": "video"
+    },
+    {
+      "id": "clip-02",
+      "path": "<second-original-media-file>",
+      "role": "video"
+    }
+  ],
+  "kind": "inventory",
+  "task": "Log each clip. Note any uncertain brand spelling."
+}

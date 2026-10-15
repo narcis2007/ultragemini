@@ -1,0 +1,84 @@
+{
+  "projectRoot": "<absolute-project-root>",
+  "privacy": "client",
+  "cache": "use",
+  "media": [
+    {
+      "id": "clip-01",
+      "path": "<original-media-file>",
+      "role": "video"
+    }
+  ],
+  "kind": "watch",
+  "task": "List visible on-screen titles and their intervals. Use uncertainty instead of guessing.",
+  "schema": {
+    "type": "object",
+    "properties": {
+      "titles": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+          "type": "object",
+          "properties": {
+            "media_id": {
+              "type": "string"
+            },
+            "start_s": {
+              "type": "number",
+              "minimum": 0
+            },
+            "end_s": {
+              "anyOf": [
+                {
+                  "type": "number",
+                  "minimum": 0
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "media_id",
+            "start_s",
+            "end_s",
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "uncertainties": {
+        "type": "array",
+        "maxItems": 100,
+        "items": {
+          "type": "string"
+        }
+      }
+    },
+    "required": [
+      "titles",
+      "uncertainties"
+    ],
+    "additionalProperties": false
+  },
+  "timeBindings": [
+    {
+      "path": "/titles/*/start_s",
+      "kind": "rangeStart",
+      "media": {
+        "pointer": "/titles/*/media_id"
+      }
+    },
+    {
+      "path": "/titles/*/end_s",
+      "kind": "rangeEnd",
+      "media": {
+        "pointer": "/titles/*/media_id"
+      }
+    }
+  ]
+}

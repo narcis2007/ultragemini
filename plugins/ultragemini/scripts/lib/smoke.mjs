@@ -25,6 +25,11 @@ const fold = (text) =>
     .toLowerCase()
     .match(/[\p{L}\p{N}]+/gu) ?? [];
 
+/** Resolve npm smoke's project from an explicit argument, npm's invoking directory, or the process cwd. */
+export function smokeProjectRoot(argv = process.argv, env = process.env, cwd = process.cwd()) {
+  return argv[2] ?? env.INIT_CWD ?? cwd;
+}
+
 /** Generate the measured seven-second visual fixture and a silent clip, without committed media. */
 export async function smokeMedia(dir) {
   const font = await labelFont();

@@ -1,0 +1,15 @@
+{
+  "projectRoot": "<absolute-project-root>",
+  "privacy": "client",
+  "cache": "use",
+  "media": [
+    {
+      "id": "clip-01",
+      "path": "<original-media-file>",
+      "role": "video"
+    }
+  ],
+  "kind": "critique",
+  "rubricFile": "<absolute-rubric-file>",
+  "task": "Use the supplied brand spelling references when available."
+}

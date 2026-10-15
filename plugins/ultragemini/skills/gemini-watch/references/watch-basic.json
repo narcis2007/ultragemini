@@ -1,0 +1,15 @@
+{
+  "projectRoot": "<absolute-project-root>",
+  "privacy": "client",
+  "cache": "use",
+  "media": [
+    {
+      "id": "clip-01",
+      "path": "<original-media-file>",
+      "role": "video"
+    }
+  ],
+  "kind": "watch",
+  "preset": "watch-basic",
+  "task": "What changes visually between the beginning and the ending?"
+}
