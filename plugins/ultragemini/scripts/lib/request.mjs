@@ -264,7 +264,7 @@ async function resolveRequest(raw, { cwd = process.cwd() } = {}) {
       ino: st.ino,
     });
   }
-  validateBindings(r.timeBindings, [...ids]);
+  validateBindings(r.timeBindings, [...ids], r.schema);
   if (kind === 'transcribe') {
     r.timeBindings = ['words', 'silences', 'corrections'].flatMap((field) =>
       ['start_s', 'end_s'].map((name, i) => ({

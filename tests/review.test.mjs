@@ -479,6 +479,16 @@ test('numeric binding indexes are rejected in the request before any billable at
   const s = await setup(t);
   const raw = {
     ...s.request,
+    schema: {
+      type: 'object',
+      properties: {
+        events: {
+          type: 'array',
+          maxItems: 2,
+          items: { type: 'object', properties: { t: { type: 'number' } } },
+        },
+      },
+    },
     timeBindings: [{ path: '/events/0/t', kind: 'point', media: { fixed: 'clip' } }],
   };
   await assert.rejects(validateRequest(raw), { kind: 'invalid_request' });

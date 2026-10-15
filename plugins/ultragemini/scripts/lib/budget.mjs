@@ -12,11 +12,12 @@ export function reservation(request, inputTokens, minutes, date) {
 }
 /** Reserve before sending; settle, release or retain uncertain cost after sending. */
 export function budget(ctx, request, runId, date = accountingDate(ctx.env), batch = 0) {
-  const base = { runId, model: request.model, privacy: request.privacy, batch };
+  const invocationId = ctx.invocationId;
+  const base = { runId, invocationId, model: request.model, privacy: request.privacy, batch };
   return {
     async fit(usd) {
       const events = await readLedger(ctx);
-      const run = totals(events, { runId }).totalUsd;
+      const run = totals(events, { runId, invocationId }).totalUsd;
       const day = totals(events, { day: accountingDate(ctx.env).slice(0, 10) }).totalUsd;
       if (
         run + usd > Math.min(request.maxCostUsd ?? Infinity, ctx.policy.budgets.perRunUsd) + 1e-12 ||
@@ -35,7 +36,7 @@ export function budget(ctx, request, runId, date = accountingDate(ctx.env), batc
         },
       ),
     outcome: (attempt, type, usd, usage) => ledgerEvent(ctx, { ...base, attempt, type, usd, usage }),
-    snapshot: async () => totals(await readLedger(ctx), { runId }),
+    snapshot: async () => totals(await readLedger(ctx), { runId, invocationId }),
     cost: (usage) =>
       estimate(
         request.model,

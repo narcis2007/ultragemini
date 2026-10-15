@@ -25,6 +25,16 @@ test('documented generateContent request keys/nesting and visible response text/
   await fs.writeFile(file, 'a');
   const contents = await contentsFor(request, [{ file, mimeType: 'video/mp4' }]);
   assert.deepEqual(generateBody(request, contents), contract.request);
+  const bounded = { type: 'array', minItems: 1, maxItems: 2000, items: { type: 'string' } };
+  const body = generateBody({ ...request, schema: bounded }, contents);
+  assert.deepEqual(body, {
+    ...contract.request,
+    generationConfig: {
+      ...contract.request.generationConfig,
+      responseJsonSchema: { type: 'array', items: { type: 'string' } },
+    },
+  });
+  assert.equal(bounded.maxItems, 2000);
   const parsed = parseGenerate(contract.response);
   assert.equal(parsed.error, null);
   assert.deepEqual(parsed.analysis, { answer: 'yes' });

@@ -8,6 +8,7 @@ import { contained, directory, remove, localPath } from './paths.mjs';
 import { claim, monitor, newRunId } from './store.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { diagnostic } from './output.mjs';
+import { writeResult } from './completion.mjs';
 
 /** Parse 1–24 finite source timestamps. EOF itself is outside the frame presentation interval. */
 export function frameTimes(value, durationSec) {
@@ -255,7 +256,7 @@ export async function frames(ctx, { media, at, sheet: makeSheet, projectRoot }) 
     clearTimeout(timer);
     await watcher.stop();
   }
-  await ctx.write(path.join(record.dir, 'result.json'), value);
+  await writeResult(ctx, record.dir, value, record.status.invocationId);
   await ctx.write(path.join(record.dir, 'status.json'), {
     ...record.status,
     phase: 'cleanup',

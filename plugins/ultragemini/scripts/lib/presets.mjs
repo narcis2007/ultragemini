@@ -50,7 +50,7 @@ export async function loadPreset(name) {
     'invalid preset prompt',
   );
   validateSchema(value.schema);
-  validateBindings(value.timeBindings, ['$first']);
+  validateBindings(value.timeBindings, ['$first'], value.schema);
   validateBindingSchema(value.schema, value.timeBindings);
   const defaults = value.defaults;
   strict(defaults, ['model', 'fps', 'mediaResolution', 'thinking', 'maxOutputTokens'], 'preset defaults');
@@ -86,6 +86,7 @@ export async function resolvePreset(request, packaged) {
   validateBindings(
     request.timeBindings,
     request.media.map((media) => media.id),
+    request.schema,
   );
   validateBindingSchema(request.schema, request.timeBindings);
   return request;

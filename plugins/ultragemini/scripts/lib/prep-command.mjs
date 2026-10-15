@@ -9,6 +9,7 @@ import { identify, encode, cleanupPrepared } from './prep.mjs';
 import { plan } from './planning.mjs';
 import { UGError } from './errors.mjs';
 import { diagnostic } from './output.mjs';
+import { writeResult } from './completion.mjs';
 
 /** Debug local preparation; policy selects storage, proxies are retained, no privacy or network gate applies. */
 export async function prepCommand({ request: file, projectRoot }) {
@@ -80,7 +81,7 @@ export async function prepCommand({ request: file, projectRoot }) {
     clearTimeout(timer);
     await watch.stop();
   }
-  await ctx.write(path.join(record.dir, 'result.json'), value);
+  await writeResult(ctx, record.dir, value, record.status.invocationId);
   await ctx.write(path.join(record.dir, 'status.json'), {
     ...record.status,
     phase: 'cleanup',

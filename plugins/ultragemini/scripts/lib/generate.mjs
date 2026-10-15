@@ -18,6 +18,34 @@ export function generateBody(request, contents) {
   }
   return { store: false, contents, generationConfig };
 }
+/** Summarize only request structure and generation settings, without prompt or media content. */
+export function requestShape(body) {
+  const { responseJsonSchema, ...settings } = body.generationConfig;
+  const keywords = { maxItems: 0, minItems: 0, enum: 0, anyOf: 0, additionalProperties: 0 };
+  const count = (node) => {
+    for (const key of Object.keys(keywords)) {
+      if (Object.hasOwn(node, key)) {
+        keywords[key]++;
+      }
+    }
+    for (const child of Object.values(node.properties ?? {})) {
+      count(child);
+    }
+    if (node.items) {
+      count(node.items);
+    }
+    for (const option of node.anyOf ?? []) {
+      count(option);
+    }
+  };
+  count(responseJsonSchema);
+  return {
+    topLevelKeys: Object.keys(body),
+    generationConfig: settings,
+    schemaKeywordCounts: keywords,
+    parts: body.contents.flatMap((content) => content.parts.map((part) => Object.keys(part))),
+  };
+}
 
 /** Assemble ordered media parts followed by the task, with either inline bytes or remote URIs. */
 export async function contentsFor(request, artifacts, remote) {

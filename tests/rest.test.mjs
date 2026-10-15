@@ -429,7 +429,8 @@ test('ambiguous finalize starts afresh; gc matches orphan display names with pag
   assert.equal(s.fake.state.files.size, 1);
   const foreign = await intent(s.ctx, { runId: 'foreign-run1', keyId: '0123456789abcdef' });
   await s.ctx.write(path.join(s.ctx.dir, 'journal', foreign.uploadId + '.json'), {
-    ...foreign, updatedAt: '2000-01-01T00:00:00Z',
+    ...foreign,
+    updatedAt: '2000-01-01T00:00:00Z',
   });
   const gc = await s.command(['gc']);
   assert.equal(gc.code, 0, gc.stdout);
@@ -530,7 +531,10 @@ test('hard killed owner is abandoned; gc resolves reservations and remote files'
   await closed;
   assert.equal(await readJson(path.join(s.ctx.dir, 'runs', runId, 'result.json'), true), null);
   const before = await readLedger(s.ctx);
-  assert.deepEqual(before.filter((e) => e.runId === runId).map((e) => e.type), ['reserve']);
+  assert.deepEqual(
+    before.filter((e) => e.runId === runId).map((e) => e.type),
+    ['reserve'],
+  );
   assert.equal(s.fake.state.files.size, 1);
   const statusFile = path.join(s.ctx.dir, 'runs', runId, 'status.json');
   const status = await readJson(statusFile);
@@ -543,6 +547,11 @@ test('hard killed owner is abandoned; gc resolves reservations and remote files'
   const events = await readLedger(s.ctx);
   outcomes(events);
   assert.equal(events.at(-1).type, 'uncertain');
+  const recovered = await readJson(path.join(s.ctx.dir, 'runs', runId, 'result.json'));
+  for (const field of ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens']) {
+    assert.equal(recovered.provenance.usage[field], null, field);
+    assert.ok(recovered.provenance.usage.unknown.includes(field));
+  }
 });
 
 test('client attempts keep no provider body; catalog is policy/key gated and paged', async (t) => {

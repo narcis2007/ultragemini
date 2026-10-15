@@ -434,7 +434,7 @@ export async function fakeGemini(options = {}) {
         }
         const result = {
           id,
-          status: protocol('FAKE_INTERACTION_FAILED') ? 'failed' : 'completed',
+          status: options.interactionStatus ?? (protocol('FAKE_INTERACTION_FAILED') ? 'failed' : 'completed'),
           steps: [
             {
               type: 'model_output',
@@ -457,11 +457,14 @@ export async function fakeGemini(options = {}) {
               ],
             },
           ],
-          usage: interactionUsage,
+          usage: options.interactionUsage ?? interactionUsage,
         };
         state.interactions.set(id, result);
-        if (['FAKE_INTERACTION_PENDING', 'FAKE_INTERACTION_POLL_503', 'FAKE_INTERACTION_POLL_404']
-          .some(protocol)) {
+        if (
+          ['FAKE_INTERACTION_PENDING', 'FAKE_INTERACTION_POLL_503', 'FAKE_INTERACTION_POLL_404'].some(
+            protocol,
+          )
+        ) {
           return send(200, { id, status: 'in_progress' });
         }
         if (protocol('FAKE_INTERACTION_HANG')) return send(200, { id, status: 'queued' });

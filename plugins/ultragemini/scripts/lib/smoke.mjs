@@ -2,7 +2,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { loadPolicy } from './policy.mjs';
-import { home } from './paths.mjs';
+import { home, localPath } from './paths.mjs';
 import { project } from './store.mjs';
 import { readLedger, totals } from './ledger.mjs';
 import { records } from './journal.mjs';
@@ -28,7 +28,7 @@ const fold = (text) =>
 
 /** Resolve npm smoke's project from an explicit argument, npm's invoking directory, or the process cwd. */
 export function smokeProjectRoot(argv = process.argv, env = process.env, cwd = process.cwd()) {
-  return argv[2] ?? env.INIT_CWD ?? cwd;
+  return localPath(argv[2] ?? env.INIT_CWD ?? cwd);
 }
 
 /** Generate the measured seven-second visual fixture and a silent clip, without committed media. */
@@ -119,11 +119,15 @@ export async function smokeMedia(dir) {
 
 /** Run the same bounded smoke cases from the CLI and npm, with a loopback-only fixture seam for core tests. */
 export async function smoke({ projectRoot = process.cwd(), env = process.env, mediaFactory } = {}) {
+  localPath(projectRoot);
+  const root = home(env);
+  if (env.ULTRAGEMINI_SMOKE_SPEECH_DIR) {
+    localPath(env.ULTRAGEMINI_SMOKE_SPEECH_DIR);
+  }
   const policy = await loadPolicy(projectRoot);
   const client = restClient(policy, { env, deadline: Date.now() + 600000 });
   requireThat(!mediaFactory || env.ULTRAGEMINI_TEST_MODE === '1', 'smoke fixture injection is test-only');
-  const root = home(env),
-    ctx = await project(root, policy);
+  const ctx = await project(root, policy, env);
   const before = await readLedger(ctx);
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'ug smoke ț-'));
   const cases = [],

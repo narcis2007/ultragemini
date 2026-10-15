@@ -14,6 +14,7 @@ import { restClient } from './rest.mjs';
 import { execute } from './execute.mjs';
 import { inventory } from './batch.mjs';
 import { accountingDate } from './clock.mjs';
+import { writeResult } from './completion.mjs';
 
 /** Execute one parent run with one lease, deadline and whole-run budget, optionally across inventory batches. */
 export async function run(options) {
@@ -72,6 +73,7 @@ export async function run(options) {
   const gcRemaining = Math.max(0, 5000 - (Date.now() - gcStarted));
   const runId = options.runId ?? newRunId(),
     record = await claim(ctx, runId, r);
+  ctx.invocationId = record.status.invocationId;
   diagnostic(`runId: ${runId}`);
   const controller = new AbortController(),
     watch = monitor(ctx, record, controller);
@@ -162,6 +164,7 @@ export async function run(options) {
   }
   const value = envelope(r, runId, policy, {
     ...out,
+    invocationId: ctx.invocationId,
     result: out.result,
     started,
     cost: await account.snapshot(),
@@ -204,7 +207,7 @@ export async function run(options) {
     );
     value.detailFile = file;
   }
-  await ctx.write(path.join(record.dir, 'result.json'), value);
+  await writeResult(ctx, record.dir, value, ctx.invocationId);
   await ctx.write(path.join(record.dir, 'status.json'), {
     ...record.status,
     state: value.state,

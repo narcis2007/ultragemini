@@ -2,15 +2,16 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { setTimeout as pause } from 'node:timers/promises';
 import { contained, remove, identifier, RUN_ID, CACHE_KEY } from './paths.mjs';
-import { readJson, lock } from './files.mjs';
+import { readJson, lock, atomic } from './files.mjs';
 import { runDir, liveLease, cancelRun } from './store.mjs';
 import { records, transition } from './journal.mjs';
-import { recoverReservations, readLedger, totals, openReservations } from './ledger.mjs';
+import { recoverReservations, readLedger, totals, openReservations, ledgerUsage } from './ledger.mjs';
 import { envelope } from './envelope.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { cleanupPrepared } from './prep.mjs';
 import { reconcile } from './upload.mjs';
 import { linkedSignal } from './rest.mjs';
+import { resultMetadata } from './completion.mjs';
 
 /** Snapshot leases and the cache keys protected by all active runs. */
 export async function active(ctx, { deadline = Infinity } = {}) {
@@ -36,7 +37,7 @@ export async function active(ctx, { deadline = Infinity } = {}) {
 /** Recover dead owners, reconcile same-key remote files, and expire inactive local artifacts. */
 export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, afterSnapshot } = {}) {
   const start = Date.now(),
-    report = { recovered: [], removed: [], pending: [], skippedKeys: [] };
+    report = { recovered: [], repaired: [], removed: [], pending: [], skippedKeys: [] };
   return lock(
     ctx.root,
     await contained(ctx.root, ctx.dir, 'gc.lock'),
@@ -50,23 +51,56 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
         if (r.live) {
           continue;
         }
-        // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
-        if (r.status && !r.status.retainedPreparation) {
-          await cleanupPrepared(ctx, r.id, new AbortController().signal);
-        }
         if (!r.status?.state && r.status) {
-          await recoverReservations(ctx, r.id);
+          const repair = async (metadata) => {
+            if (metadata.state && (!metadata.runId || metadata.runId === r.id)) {
+              Object.assign(r.status, metadata, { phase: 'cleanup', cacheKeysInUse: [] });
+              r.status.budget = totals(await readLedger(ctx), {
+                runId: r.id,
+                invocationId: r.status.invocationId,
+              });
+              await ctx.write(path.join(r.dir, 'status.json'), r.status);
+              report.repaired.push(r.id);
+            } else {
+              report.deferred = true;
+            }
+          };
+          const existing = await resultMetadata(ctx, r.dir);
+          if (existing) {
+            await repair(existing);
+            continue;
+          }
+          await recoverReservations(ctx, r.id, r.status.invocationId);
           const request = (await readJson(await contained(ctx.root, r.dir, 'request.json'), true)) ?? {};
+          const events = await readLedger(ctx);
           const result = envelope(request, r.id, ctx.policy, {
-            cost: totals(await readLedger(ctx), { runId: r.id }),
+            invocationId: r.status.invocationId,
+            cost: totals(events, { runId: r.id, invocationId: r.status.invocationId }),
+            usage: ledgerUsage(events, r.id, r.status.invocationId),
+            attempts: events.filter(
+              (e) =>
+                e.runId === r.id &&
+                e.type === 'reserve' &&
+                (!r.status.invocationId || e.invocationId === r.status.invocationId),
+            ).length,
             error: new UGError('abandoned', 'owner exited without cleanup'),
           });
           result.state = 'abandoned';
-          await ctx.write(path.join(r.dir, 'result.json'), result);
+          const published = await atomic(ctx.root, path.join(r.dir, 'result.json'), result, true, {
+            exclusive: true,
+          });
+          if (!published) {
+            await repair((await resultMetadata(ctx, r.dir)) ?? {});
+            continue;
+          }
           r.status.state = 'abandoned';
           r.status.phase = 'cleanup';
           await ctx.write(path.join(r.dir, 'status.json'), r.status);
           report.recovered.push(r.id);
+        }
+        // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
+        if (r.status && !r.status.retainedPreparation) {
+          await cleanupPrepared(ctx, r.id, new AbortController().signal);
         }
       }
       // Reservations outlive run directories (purge, retention, or an interrupted cleanup).

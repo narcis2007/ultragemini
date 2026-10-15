@@ -132,12 +132,14 @@ export function parse(argv) {
 }
 /** Dispatch a command, emitting one redacted bounded JSON line on every path. */
 export async function main(argv = process.argv.slice(2)) {
-  const root = home();
-  let response,
+  let root,
+    response,
     exitCode = 0,
-    output = { root, write: (file, value) => atomic(root, file, value) };
+    output = {};
   addSecrets(process.env.ULTRAGEMINI_API_KEY);
   try {
+    root = home();
+    output = { root, write: (file, value) => atomic(root, file, value) };
     const o = parse(argv),
       projectRoot = path.resolve(o['project-root'] ?? process.cwd()),
       id = o.positionals[0];

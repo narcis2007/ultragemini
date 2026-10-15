@@ -92,7 +92,7 @@ export async function transcribe(client, options, signal, interval = 2000, sent)
     // Once accepted, an error from a read does not establish the generation's billing outcome.
     error.certainNoBill = false;
     error.retryable = false;
-    if (body.status === 'completed' || body.status === 'failed') {
+    if (!['queued', 'in_progress'].includes(body.status)) {
       error.usage = interactionUsage(body.usage);
       error.raw = body;
     }

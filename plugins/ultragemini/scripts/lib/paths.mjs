@@ -15,7 +15,7 @@ export function localPath(value) {
 }
 /** Resolve the isolated storage root. */
 export function home(env = process.env) {
-  const root = path.resolve(env.ULTRAGEMINI_HOME || path.join(os.homedir(), '.ultragemini'));
+  const root = path.resolve(localPath(env.ULTRAGEMINI_HOME || path.join(os.homedir(), '.ultragemini')));
   return env.ULTRAGEMINI_TEST_MODE === '1' ? path.join(root, 'test') : root;
 }
 /** Test containment using path components, including Windows case rules. */
@@ -48,12 +48,15 @@ export async function contained(root, ...parts) {
     }
   }
   try {
-    requireThat(
-      contains(await fs.realpath(root), await fs.realpath(target)),
-      'realpath escapes root',
-      'path',
-      2,
-    );
+    const realRoot = await fs.realpath(root),
+      realTarget = await fs.realpath(target);
+    // NTFS can resolve an unlinked, still-open lock into its private delete-pending directory.
+    // Retry that lookup as contention; never accept the resolved outside path as contained.
+    const volumeRelative = path.relative(path.parse(realTarget).root, realTarget);
+    if (!contains(realRoot, realTarget) && /^\$Extend[\\/]\$Deleted[\\/]/iu.test(volumeRelative)) {
+      throw Object.assign(new Error('storage entry is awaiting deletion'), { code: 'EBUSY' });
+    }
+    requireThat(contains(realRoot, realTarget), 'realpath escapes root', 'path', 2);
   } catch (e) {
     if (e.code !== 'ENOENT') {
       throw e;

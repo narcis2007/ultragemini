@@ -8,6 +8,7 @@ export function envelope(
   policy,
   {
     result,
+    invocationId,
     timeMap = {},
     usage = zeroUsage(),
     cachedUsage = null,
@@ -27,6 +28,7 @@ export function envelope(
     ultragemini: 1,
     runnerVersion: RUNNER_VERSION,
     ...(runId ? { runId } : {}),
+    ...(invocationId ? { invocationId } : {}),
     label: r.label ?? '',
     meta: r.meta ?? {},
     kind: r.kind,

@@ -5,11 +5,17 @@ import { lock, readText } from './files.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { clean } from './output.mjs';
 import { accountingDate } from './clock.mjs';
+import { sumUsage, unknownUsage, zeroUsage } from './usage.mjs';
 
 const types = ['reserve', 'settle', 'release', 'uncertain', 'cache_hit'];
-const group = (e) => `${e.runId}:${e.batch}:${e.attempt}`;
+const group = (e) => `${e.runId}:${e.invocationId ? e.invocationId + ':' : ''}${e.batch}:${e.attempt}`;
+const invocationPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function validateEvent(e) {
   identifier(e.runId);
+  requireThat(
+    e.invocationId === undefined || invocationPattern.test(e.invocationId),
+    'invalid invocation id',
+  );
   requireThat(
     types.includes(e.type) &&
       Number.isFinite(e.usd) &&
@@ -62,7 +68,7 @@ async function readUnlocked(ctx) {
     });
 }
 /** Calculate each reservation once, using its single terminal outcome. */
-export function totals(events, { day, runId, since } = {}) {
+export function totals(events, { day, runId, invocationId, since } = {}) {
   const groups = new Map();
   for (const e of events) {
     if (e.type !== 'cache_hit') {
@@ -79,6 +85,7 @@ export function totals(events, { day, runId, since } = {}) {
     if (
       !e ||
       (runId && e.runId !== runId) ||
+      (invocationId && e.invocationId !== invocationId) ||
       (day && admitted.slice(0, 10) !== day) ||
       (since && admitted < since)
     ) {
@@ -118,9 +125,9 @@ export async function ledgerEvent(
     async () => {
       const events = await readUnlocked(ctx),
         event = {
-          eventId: `${raw.runId}:${raw.batch ?? 0}:${raw.attempt ?? 0}:${raw.type}`,
           ts: accountingDate(ctx.env),
           runId: raw.runId,
+          ...(raw.invocationId !== undefined ? { invocationId: raw.invocationId } : {}),
           batch: raw.batch ?? 0,
           attempt: raw.attempt ?? 0,
           type: raw.type,
@@ -128,6 +135,7 @@ export async function ledgerEvent(
           privacy: raw.privacy,
           usd: raw.usd,
         };
+      event.eventId = `${group(event)}:${event.type}`;
       if (raw.usage) {
         event.usage = Object.fromEntries(
           ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens'].map((k) => [
@@ -145,7 +153,8 @@ export async function ledgerEvent(
       if (event.type === 'reserve') {
         requireThat(!related.length, 'attempt already exists');
         if (
-          totals(events, { runId: raw.runId }).totalUsd + raw.usd > perRun + 1e-12 ||
+          totals(events, { runId: raw.runId, invocationId: event.invocationId }).totalUsd + raw.usd >
+            perRun + 1e-12 ||
           totals(events, { day: event.ts.slice(0, 10) }).totalUsd + raw.usd > perDay + 1e-12
         ) {
           throw new UGError('budget', 'reservation exceeds run or UTC daily budget', 3);
@@ -168,11 +177,35 @@ export async function ledgerEvent(
   );
 }
 /** Resolve orphaned reservations as uncertain, exactly once. */
-export async function recoverReservations(ctx, runId) {
+export async function recoverReservations(ctx, runId, invocationId) {
   const events = await readLedger(ctx);
-  for (const e of openReservations(events).filter((e) => e.runId === runId)) {
-    await ledgerEvent(ctx, { ...e, type: 'uncertain' });
+  for (const e of openReservations(events).filter(
+    (e) => e.runId === runId && (!invocationId || e.invocationId === invocationId),
+  )) {
+    await ledgerEvent(ctx, { ...e, type: 'uncertain', usage: unknownUsage() });
   }
+}
+/** Reconstruct settled usage without treating unresolved or uncertain delivered attempts as zero. */
+export function ledgerUsage(events, runId, invocationId) {
+  const values = events.filter(
+    (e) => e.runId === runId && (!invocationId || e.invocationId === invocationId),
+  );
+  const attempts = values
+    .filter((e) => ['settle', 'uncertain', 'release'].includes(e.type))
+    .map((e) => {
+      if (e.type === 'release') {
+        return zeroUsage();
+      }
+      if (e.type === 'uncertain') {
+        return unknownUsage();
+      }
+      const usage = unknownUsage();
+      for (const key of ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens']) {
+        usage[key] = e.usage?.[key] ?? null;
+      }
+      return usage;
+    });
+  return sumUsage([...attempts, ...openReservations(values).map(() => unknownUsage())]);
 }
 /** Return only reservations without a terminal outcome, retaining batch and attempt identities. */
 export function openReservations(events) {

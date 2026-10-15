@@ -2,12 +2,13 @@ import fs from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { contained, directory, identifier } from './paths.mjs';
 import { atomic, readJson } from './files.mjs';
 import { UGError } from './errors.mjs';
 import { readLedger } from './ledger.mjs';
 import { records } from './journal.mjs';
+import { resultMetadata } from './completion.mjs';
 
 /** Open a policy-selected project namespace. */
 export async function project(root, policy, env = process.env) {
@@ -55,6 +56,7 @@ export async function claim(ctx, id, request) {
   const now = new Date().toISOString(),
     status = {
       runId: id,
+      invocationId: randomUUID(),
       projectId: ctx.policy.projectId,
       kind: request.kind,
       privacy: request.privacy,
@@ -156,7 +158,10 @@ export async function runRecord(ctx, id, name = 'status.json') {
       }
     });
     if (st?.isFile() && st.size >= 7999) {
-      const status = await readJson(await contained(ctx.root, dir, 'status.json'), false, 128 * 1024);
+      let status = await readJson(await contained(ctx.root, dir, 'status.json'), false, 128 * 1024);
+      if (!status.state) {
+        status = { ...status, ...(await resultMetadata(ctx, dir)) };
+      }
       let chars = 0;
       for await (const chunk of createReadStream(file, { encoding: 'utf8' })) {
         chars += chunk.length;

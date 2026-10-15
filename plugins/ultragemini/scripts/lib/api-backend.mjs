@@ -1,5 +1,5 @@
 import { restClient } from './rest.mjs';
-import { generateBody, contentsFor, parseGenerate, countTokens } from './generate.mjs';
+import { generateBody, contentsFor, parseGenerate, countTokens, requestShape } from './generate.mjs';
 import { uploadFile, activeFile, deleteFile, reconcile } from './upload.mjs';
 import { identify, encode, cleanupPrepared, assertPreparedSources } from './prep.mjs';
 import { passthrough, identifyPassthrough, encodePassthrough } from './passthrough.mjs';
@@ -134,14 +134,21 @@ export function apiBackend(env = process.env) {
           throw error;
         }
       }
-      const response = await client.request(`/v1beta/models/${r.model}:generateContent`, {
-        method: 'POST',
-        body: generateBody(r, contents),
-        signal,
-        sent,
-        timeoutMs: Infinity,
-      });
-      return parseGenerate(response.body);
+      const body = generateBody(r, contents);
+      const shape = requestShape(body);
+      try {
+        const response = await client.request(`/v1beta/models/${r.model}:generateContent`, {
+          method: 'POST',
+          body,
+          signal,
+          sent,
+          timeoutMs: Infinity,
+        });
+        return { ...parseGenerate(response.body), requestShape: shape };
+      } catch (error) {
+        error.requestShape = shape;
+        throw error;
+      }
     },
     async cleanup(r, ctx, id, signal) {
       const deleted = {};

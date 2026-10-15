@@ -20,13 +20,13 @@ export function segments(pointer) {
   return parts;
 }
 /** Validate associations and reject overlapping mappings. */
-export function validateBindings(bindings, ids) {
+export function validateBindings(bindings, ids, schema) {
   requireThat(Array.isArray(bindings) && bindings.length <= 400, 'invalid timeBindings');
   const paths = [];
   for (const b of bindings) {
     strict(b, ['path', 'kind', 'media'], 'binding');
     const p = segments(b.path);
-    requireThat(!p.some((s) => /^\d+$/.test(s)), 'use wildcards, not numeric array indexes in bindings');
+    validateIndexes(schema, p);
     choice(b.kind, ['point', 'rangeStart', 'rangeEnd', 'duration'], 'binding kind');
     requireThat(
       !paths.some((q) => q.length === p.length && q.every((s, i) => s === p[i] || s === '*' || p[i] === '*')),
@@ -39,7 +39,7 @@ export function validateBindings(bindings, ids) {
       requireThat(ids.includes(b.media.fixed), 'unknown binding media id');
     } else {
       const q = segments(b.media.pointer);
-      requireThat(!q.some((s) => /^\d+$/.test(s)), 'use wildcards, not numeric array indexes in bindings');
+      validateIndexes(schema, q);
       const last = p.lastIndexOf('*');
       requireThat(
         q.lastIndexOf('*') <= last &&
@@ -51,8 +51,25 @@ export function validateBindings(bindings, ids) {
   }
   return bindings;
 }
-/** Remove source-coordinate bounds from provider schemas at declared time fields. */
-export function providerSchema(schema, bindings = []) {
+function validateIndexes(schema, parts) {
+  if (!schema || !parts.length) {
+    return;
+  }
+  if (schema.anyOf) {
+    for (const option of schema.anyOf) {
+      validateIndexes(option, parts);
+    }
+    return;
+  }
+  const [head, ...rest] = parts;
+  requireThat(
+    schema.type !== 'array' || !/^\d+$/.test(head),
+    'use wildcards, not numeric array indexes in bindings',
+  );
+  validateIndexes(head === '*' && schema.type === 'array' ? schema.items : schema.properties?.[head], rest);
+}
+/** Preserve local constraints while allowing proxy coordinates at explicitly bound time fields. */
+export function localResponseSchema(schema, bindings = []) {
   const out = JSON.parse(JSON.stringify(schema));
   const descend = (s, parts) => {
     if (!s) {
@@ -74,6 +91,25 @@ export function providerSchema(schema, bindings = []) {
   for (const b of bindings) {
     descend(out, segments(b.path));
   }
+  return out;
+}
+/** Send lean decoding constraints; enforce array bounds locally rather than at the provider. */
+export function providerSchema(schema, bindings = []) {
+  const out = localResponseSchema(schema, bindings);
+  const strip = (node) => {
+    delete node.minItems;
+    delete node.maxItems;
+    for (const child of Object.values(node.properties ?? {})) {
+      strip(child);
+    }
+    if (node.items) {
+      strip(node.items);
+    }
+    for (const option of node.anyOf ?? []) {
+      strip(option);
+    }
+  };
+  strip(out);
   return out;
 }
 function matches(root, parts, trail = [], wild = []) {

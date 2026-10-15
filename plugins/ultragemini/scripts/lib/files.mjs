@@ -40,7 +40,13 @@ export async function readJson(file, optional = false, max = 8 * 1024 * 1024) {
   }
 }
 /** Publish private redacted text using temp+rename, retrying Windows sharing failures. */
-export async function atomic(root, file, value, json = true, { rename = fs.rename, wait = pause } = {}) {
+export async function atomic(
+  root,
+  file,
+  value,
+  json = true,
+  { rename = fs.rename, wait = pause, exclusive = false } = {},
+) {
   await directory(root, path.dirname(file));
   await contained(root, file);
   const temp = `${file}.${randomUUID()}.tmp`;
@@ -55,9 +61,16 @@ export async function atomic(root, file, value, json = true, { rename = fs.renam
     for (let attempt = 0; ; attempt++) {
       try {
         await contained(root, file);
-        await rename(temp, file);
-        break;
+        if (exclusive) {
+          await fs.link(temp, file);
+        } else {
+          await rename(temp, file);
+        }
+        return true;
       } catch (e) {
+        if (exclusive && e.code === 'EEXIST') {
+          return false;
+        }
         if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || attempt >= 20) {
           throw e;
         }

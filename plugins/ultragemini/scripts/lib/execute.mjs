@@ -3,7 +3,7 @@ import { runDir } from './store.mjs';
 import { cacheIdentity, cacheKey, cacheWrite } from './cache.mjs';
 import { cachedOrEncode } from './cache-pipeline.mjs';
 import { validateValue } from './schema.mjs';
-import { providerSchema, mapTimes } from './timebind.mjs';
+import { localResponseSchema, mapTimes } from './timebind.mjs';
 import { reservation } from './budget.mjs';
 import { ledgerEvent } from './ledger.mjs';
 import { sumUsage, zeroUsage, unknownUsage } from './usage.mjs';
@@ -51,7 +51,7 @@ export async function execute({
     if (r.kind === 'transcribe') {
       validateTranscript(analysis);
     } else {
-      validateValue(analysis, providerSchema(r.schema, r.timeBindings));
+      validateValue(analysis, localResponseSchema(r.schema, r.timeBindings));
     }
     const mapped = mapTimes(analysis, r.timeBindings, entry?.timeMap ?? out.timeMap, {
       mapped: true,
@@ -89,7 +89,15 @@ export async function execute({
         sourceRunId: hit.sourceRunId,
         ageSec: (Date.now() - Date.parse(hit.createdAt)) / 1000,
       };
-      await ledgerEvent(ctx, { runId, batch, type: 'cache_hit', model: r.model, privacy: r.privacy, usd: 0 });
+      await ledgerEvent(ctx, {
+        runId,
+        invocationId: ctx.invocationId,
+        batch,
+        type: 'cache_hit',
+        model: r.model,
+        privacy: r.privacy,
+        usd: 0,
+      });
       return out;
     }
     out.timeMap = prepared.timeMap;
@@ -170,7 +178,7 @@ export async function execute({
           out.warnings.push(...processed.warnings);
           cacheable = processed.cacheable;
         } else {
-          validateValue(analysis, providerSchema(r.schema, r.timeBindings));
+          validateValue(analysis, localResponseSchema(r.schema, r.timeBindings));
         }
         const mapped = mapTimes(analysis, r.timeBindings, out.timeMap, { kind: r.kind });
         out.result = mapped.analysis;
@@ -214,7 +222,14 @@ export async function execute({
           );
         }
         try {
-          await failedResponse(ctx, dir, r.privacy, attempt, raw);
+          await failedResponse(
+            ctx,
+            dir,
+            r.privacy,
+            attempt,
+            raw,
+            response?.requestShape ?? failure.requestShape,
+          );
         } catch {
           out.warnings.push({ code: 'diagnostics_failed', detail: 'failed response could not be retained' });
         }

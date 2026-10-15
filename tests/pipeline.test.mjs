@@ -366,6 +366,7 @@ test('stale leases recover as abandoned, including batch scratch; journal and re
   }
   await ledgerEvent(s.ctx, {
     runId: 'abandoned-1',
+    invocationId: run.status.invocationId,
     type: 'reserve',
     model: s.request.model ?? 'gemini-3.8-flash',
     privacy: 'non-client',
