@@ -1,5 +1,6 @@
 import { estimate, price } from './pricing.mjs';
 import { ledgerEvent, readLedger, totals } from './ledger.mjs';
+import { UGError } from './errors.mjs';
 
 /** Bound an attempt's input plus output reserve using the effective dated prices. */
 export function reservation(request, inputTokens, minutes, date) {
@@ -12,6 +13,17 @@ export function reservation(request, inputTokens, minutes, date) {
 export function budget(ctx, request, runId, date = new Date().toISOString()) {
   const base = { runId, model: request.model, privacy: request.privacy, batch: 0 };
   return {
+    async fit(usd) {
+      const events = await readLedger(ctx);
+      const run = totals(events, { runId }).totalUsd;
+      const day = totals(events, { day: new Date().toISOString().slice(0, 10) }).totalUsd;
+      if (
+        run + usd > Math.min(request.maxCostUsd ?? Infinity, ctx.policy.budgets.perRunUsd) + 1e-12 ||
+        day + usd > ctx.policy.budgets.perDayUsd + 1e-12
+      ) {
+        throw new UGError('budget', 'planning estimate exceeds run or UTC daily budget', 3);
+      }
+    },
     reserve: (attempt, usd) =>
       ledgerEvent(
         ctx,

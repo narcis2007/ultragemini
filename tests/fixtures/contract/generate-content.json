@@ -1,0 +1,25 @@
+{
+  "source": "https://ai.google.dev/api/generate-content",
+  "section": "GenerateContentRequest, Part, VideoMetadata, GenerationConfig, GenerateContentResponse and UsageMetadata",
+  "note": "Minimal instances of the reference JSON representations, using the supported subset; media and JSON text are sanitized fixture values. store:false follows PLAN section 6. Thinking levels use the documented lowercase strings.",
+  "request": {
+    "store": false,
+    "contents": [{"role":"user","parts":[
+      {"text":"Media id: clip"},
+      {"inlineData":{"mimeType":"video/mp4","data":"YQ=="},"videoMetadata":{"fps":1}},
+      {"text":"Describe footage"}
+    ]}],
+    "generationConfig": {
+      "responseMimeType":"application/json",
+      "responseJsonSchema":{"type":"object","properties":{"answer":{"type":"string"}},"required":["answer"],"additionalProperties":false},
+      "mediaResolution":"MEDIA_RESOLUTION_LOW",
+      "maxOutputTokens":8192,
+      "thinkingConfig":{"thinkingLevel":"medium"}
+    }
+  },
+  "response": {
+    "candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"Reasoning summary"},{"text":"{\"answer\":"},{"text":"\"yes\"}"}]},"finishReason":"STOP"}],
+    "usageMetadata":{"promptTokenCount":6120,"candidatesTokenCount":410,"thoughtsTokenCount":95,"toolUsePromptTokenCount":0,"totalTokenCount":6625},
+    "modelVersion":"gemini-3.8-flash"
+  }
+}

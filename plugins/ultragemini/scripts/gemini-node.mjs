@@ -13,6 +13,10 @@ import { envelope } from './lib/envelope.mjs';
 import { emit, addSecrets } from './lib/output.mjs';
 import { requireThat, UGError } from './lib/errors.mjs';
 import { frames } from './lib/frames.mjs';
+import { prepCommand } from './lib/prep-command.mjs';
+import { catalog } from './lib/catalog.mjs';
+import { restClient } from './lib/rest.mjs';
+import { records } from './lib/journal.mjs';
 
 const help = [
   'run --request FILE [--run-id ID] [--plan-only]',
@@ -24,7 +28,7 @@ const help = [
   'ledger [--since DATE] [--project-root DIR]',
   'gc [--project-root DIR]',
   'purge --run ID|--cache KEY|--all-client [--cancel] [--project-root DIR]',
-  'prep (not implemented)',
+  'prep --request FILE [--project-root DIR]',
   'frames --media FILE --at T[,T...] [--sheet] [--project-root DIR]',
   '--help',
 ];
@@ -44,7 +48,7 @@ export function parse(argv) {
     purge: ['run', 'cache', 'all-client', 'cancel', 'project-root'],
     '--help': [],
     help: [],
-    prep: [],
+    prep: ['request', 'project-root'],
     frames: ['media', 'at', 'sheet', 'project-root'],
   }[command];
   requireThat(allowed, 'unknown command', 'usage', 2);
@@ -81,8 +85,8 @@ export function parse(argv) {
     'usage',
     2,
   );
-  if (command === 'run') {
-    requireThat(options.request, 'run requires --request', 'usage', 2);
+  if (command === 'run' || command === 'prep') {
+    requireThat(options.request, `${command} requires --request`, 'usage', 2);
   }
   if (command === 'frames') {
     requireThat(options.media && options.at, 'frames requires --media and --at', 'usage', 2);
@@ -136,8 +140,13 @@ export async function main(argv = process.argv.slice(2)) {
         commands: help,
         exitCodes: { ok: 0, failed: 1, usage: 2, policyOrPrivacy: 3, environment: 4, cancelled: 5 },
       };
-    } else if (o.command === 'prep' || (o.command === 'doctor' && (o.catalog || o.smoke))) {
+    } else if (o.command === 'doctor' && o.smoke) {
       throw new UGError('not_implemented', 'this command or option belongs to a later milestone');
+    } else if (o.command === 'prep') {
+      const r = await prepCommand({ request: o.request, projectRoot: o['project-root'] });
+      response = r.value;
+      exitCode = r.exitCode;
+      output = { ...output, ...r };
     } else if (o.command === 'run') {
       const r = await run({ request: o.request, runId: o['run-id'], planOnly: o['plan-only'] });
       response = r.value;
@@ -146,8 +155,8 @@ export async function main(argv = process.argv.slice(2)) {
     } else if (o.command === 'policy' && id === 'init') {
       response = { ok: true, ...(await initPolicy(projectRoot)) };
     } else if (o.command === 'doctor') {
-      response = await doctor(root, projectRoot);
-      exitCode = response.ok ? 0 : 4;
+      response = o.catalog ? await catalog(await loadPolicy(projectRoot)) : await doctor(root, projectRoot);
+      exitCode = response.ok ? 0 : o.catalog ? 1 : 4;
     } else {
       const policy = await loadPolicy(projectRoot);
       if (o.command === 'policy') {
@@ -183,7 +192,13 @@ export async function main(argv = process.argv.slice(2)) {
             events: events.filter((e) => !o.since || e.ts >= o.since).length,
           };
         } else if (o.command === 'gc') {
-          response = { ok: true, ...(await gc(ctx, await keyId(root, process.env[policy.provider.keyEnv]))) };
+          const kid = await keyId(root, process.env[policy.provider.keyEnv]);
+          const pending = (await records(ctx)).some((r) => r.state !== 'deleted' && r.keyId === kid);
+          const client =
+            pending && process.env.ULTRAGEMINI_BACKEND !== 'echo'
+              ? restClient(policy, { deadline: Date.now() + 60000 })
+              : undefined;
+          response = { ok: true, ...(await gc(ctx, kid, { client })) };
         } else if (o.command === 'purge') {
           response = {
             ok: true,

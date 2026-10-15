@@ -9,13 +9,16 @@ import { recoverReservations, readLedger, totals } from './ledger.mjs';
 import { envelope } from './envelope.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { cleanupPrepared } from './prep.mjs';
+import { reconcile } from './upload.mjs';
+import { linkedSignal } from './rest.mjs';
 
 /** Snapshot leases and the cache keys protected by all active runs. */
-export async function active(ctx) {
+export async function active(ctx, { deadline = Infinity } = {}) {
   const runs = [],
     keys = new Set(),
     base = await contained(ctx.root, ctx.dir, 'runs');
   for (const id of await fs.readdir(base)) {
+    requireThat(Date.now() < deadline, 'maintenance deadline exceeded', 'maintenance_timeout', 1);
     if (RUN_ID.test(id)) {
       const dir = await runDir(ctx, id),
         status = await readJson(await contained(ctx.root, dir, 'status.json'), true),
@@ -31,95 +34,118 @@ export async function active(ctx) {
   }
   return { runs, keys };
 }
-/** Recover dead stale owners and expire inactive local artifacts. Remote cleanup is reported. */
-export async function gc(ctx, keyId, { limitMs = Infinity } = {}) {
+/** Recover dead owners, reconcile same-key remote files, and expire inactive local artifacts. */
+export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}) {
   const start = Date.now(),
     report = { recovered: [], removed: [], pending: [], skippedKeys: [] };
-  return lock(ctx.root, await contained(ctx.root, ctx.dir, 'gc.lock'), async () => {
-    const snapshot = await active(ctx);
-    for (const r of snapshot.runs) {
-      if (Date.now() - start >= limitMs) {
-        break;
-      }
-      if (r.live) {
-        continue;
-      }
-      // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
-      if (r.status) {
-        await cleanupPrepared(ctx, r.id, new AbortController().signal);
-      }
-      if (!r.result && r.status) {
-        await recoverReservations(ctx, r.id);
-        const request = (await readJson(await contained(ctx.root, r.dir, 'request.json'), true)) ?? {};
-        const result = envelope(request, r.id, ctx.policy, {
-          cost: totals(await readLedger(ctx), { runId: r.id }),
-          error: new UGError('abandoned', 'owner exited without cleanup'),
-        });
-        result.state = 'abandoned';
-        await ctx.write(path.join(r.dir, 'result.json'), result);
-        r.status.state = 'abandoned';
-        r.status.phase = 'cleanup';
-        await ctx.write(path.join(r.dir, 'status.json'), r.status);
-        r.result = result;
-        report.recovered.push(r.id);
-      }
-    }
-    const pendingRuns = new Set();
-    for (const r of await records(ctx)) {
-      if (Date.now() - start >= limitMs) {
-        break;
-      }
-      if (snapshot.runs.some((run) => run.id === r.runId && run.live)) {
-        continue;
-      }
-      if (r.state !== 'deleted') {
-        pendingRuns.add(r.runId);
-        report.pending.push({
-          uploadId: r.uploadId,
-          runId: r.runId,
-          keyMatches: r.keyId === keyId,
-          action: r.keyId === keyId ? 'remote_cleanup_not_implemented' : 'configure_original_key',
-        });
-        if (r.keyId === keyId && ['intent', 'created'].includes(r.state)) {
-          await transition(ctx, r.uploadId, 'abandoned_reconcile');
+  return lock(
+    ctx.root,
+    await contained(ctx.root, ctx.dir, 'gc.lock'),
+    async () => {
+      const snapshot = await active(ctx, { deadline: start + limitMs });
+      for (const r of snapshot.runs) {
+        if (Date.now() - start >= limitMs) {
+          break;
         }
-      } else if (r.keyId === keyId && Date.now() - Date.parse(r.updatedAt) > 30 * 86400000) {
-        const file = await contained(ctx.root, ctx.dir, 'journal', r.uploadId + '.json');
-        await remove(ctx.root, file);
-        report.removed.push(r.uploadId);
-      }
-    }
-    for (const r of snapshot.runs) {
-      if (!r.live && r.result && !pendingRuns.has(r.id) && Date.now() - start < limitMs) {
-        const days =
-          ctx.policy.retention[
-            (r.result.provenance?.policy?.privacy ?? r.status?.privacy) === 'client'
-              ? 'clientRunsDays'
-              : 'runsDays'
-          ];
-        if (Date.now() - Date.parse(r.status?.startedAt ?? '') > days * 86400000) {
-          await remove(ctx.root, r.dir);
-          report.removed.push(r.id);
-        }
-      }
-    }
-    const dir = await contained(ctx.root, ctx.dir, 'cache');
-    for (const name of await fs.readdir(dir)) {
-      if (/^[0-9a-f]{64}\.json$/.test(name) && Date.now() - start < limitMs) {
-        const key = name.slice(0, -5);
-        if (snapshot.keys.has(key)) {
-          report.skippedKeys.push(key);
+        if (r.live) {
           continue;
         }
-        const file = await contained(ctx.root, dir, name),
-          entry = await readJson(file);
-        if (Date.parse(entry.expiresAt) <= Date.now()) {
-          await remove(ctx.root, file);
-          report.removed.push(key);
+        // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
+        if (r.status && !r.result?.provenance?.retainedPreparation) {
+          await cleanupPrepared(ctx, r.id, new AbortController().signal);
+        }
+        if (!r.result && r.status) {
+          await recoverReservations(ctx, r.id);
+          const request = (await readJson(await contained(ctx.root, r.dir, 'request.json'), true)) ?? {};
+          const result = envelope(request, r.id, ctx.policy, {
+            cost: totals(await readLedger(ctx), { runId: r.id }),
+            error: new UGError('abandoned', 'owner exited without cleanup'),
+          });
+          result.state = 'abandoned';
+          await ctx.write(path.join(r.dir, 'result.json'), result);
+          r.status.state = 'abandoned';
+          r.status.phase = 'cleanup';
+          await ctx.write(path.join(r.dir, 'status.json'), r.status);
+          r.result = result;
+          report.recovered.push(r.id);
         }
       }
+      const pendingRuns = new Set();
+      for (const r of await records(ctx)) {
+        if (Date.now() - start >= limitMs) {
+          break;
+        }
+        if (snapshot.runs.some((run) => run.id === r.runId && run.live)) {
+          continue;
+        }
+        if (r.state !== 'deleted') {
+          if (client && r.keyId === keyId) {
+            const linked = linkedSignal(signal, Math.max(1, Math.min(60000, limitMs - (Date.now() - start))));
+            try {
+              if (await reconcile(client, ctx, r, linked.signal)) {
+                report.removed.push(r.uploadId);
+                continue;
+              }
+            } catch {
+              // The journal remains authoritative and retriable after a bounded reconciliation failure.
+            } finally {
+              linked.close();
+            }
+          }
+          pendingRuns.add(r.runId);
+          report.pending.push({
+            uploadId: r.uploadId,
+            runId: r.runId,
+            keyMatches: r.keyId === keyId,
+            action: r.keyId === keyId ? 'remote_cleanup_pending' : 'configure_original_key',
+          });
+          if (!client && r.keyId === keyId && ['intent', 'created'].includes(r.state)) {
+            await transition(ctx, r.uploadId, 'abandoned_reconcile');
+          }
+        } else if (r.keyId === keyId && Date.now() - Date.parse(r.updatedAt) > 30 * 86400000) {
+          const file = await contained(ctx.root, ctx.dir, 'journal', r.uploadId + '.json');
+          await remove(ctx.root, file);
+          report.removed.push(r.uploadId);
+        }
+      }
+      for (const r of snapshot.runs) {
+        if (!r.live && r.result && !pendingRuns.has(r.id) && Date.now() - start < limitMs) {
+          const days =
+            ctx.policy.retention[
+              (r.result.provenance?.policy?.privacy ?? r.status?.privacy) === 'client'
+                ? 'clientRunsDays'
+                : 'runsDays'
+            ];
+          if (Date.now() - Date.parse(r.status?.startedAt ?? '') > days * 86400000) {
+            await remove(ctx.root, r.dir);
+            report.removed.push(r.id);
+          }
+        }
+      }
+      const dir = await contained(ctx.root, ctx.dir, 'cache');
+      for (const name of await fs.readdir(dir)) {
+        if (/^[0-9a-f]{64}\.json$/.test(name) && Date.now() - start < limitMs) {
+          const key = name.slice(0, -5);
+          if (snapshot.keys.has(key)) {
+            report.skippedKeys.push(key);
+            continue;
+          }
+          const file = await contained(ctx.root, dir, name),
+            entry = await readJson(file);
+          if (Date.parse(entry.expiresAt) <= Date.now()) {
+            await remove(ctx.root, file);
+            report.removed.push(key);
+          }
+        }
+      }
+      return report;
+    },
+    { timeoutMs: Math.min(10000, limitMs) },
+  ).catch((error) => {
+    if (Number.isFinite(limitMs) && ['storage_busy', 'maintenance_timeout'].includes(error.kind)) {
+      return { ...report, deferred: true };
     }
-    return report;
+    throw error;
   });
 }
 /** Target only validated generated paths; live runs and their cache entries are protected. */

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
 import { spawn } from 'node:child_process';
-import { setup, ROOT } from './helpers.mjs';
+import { setup, ROOT, testEnvironment } from './helpers.mjs';
 import { contained, remove, contains } from '../plugins/ultragemini/scripts/lib/paths.mjs';
 import { atomic, readJson } from '../plugins/ultragemini/scripts/lib/files.mjs';
 import { claim, liveLease, newRunId } from '../plugins/ultragemini/scripts/lib/store.mjs';
@@ -16,7 +16,7 @@ import { validateRequest } from '../plugins/ultragemini/scripts/lib/request.mjs'
 import { compact, addSecrets, clean } from '../plugins/ultragemini/scripts/lib/output.mjs';
 
 const worker=(args)=>new Promise((resolve,reject)=>{
-  const p=spawn(process.execPath,[path.join(ROOT,'tests/fixtures/journal-writer.mjs'),...args],{windowsHide:true,stdio:['ignore','ignore','pipe']});let err='';p.stderr.on('data',b=>err+=b);const timer=setTimeout(()=>p.kill(),10000);
+  const p=spawn(process.execPath,[path.join(ROOT,'tests/fixtures/journal-writer.mjs'),...args],{env:testEnvironment(),windowsHide:true,stdio:['ignore','ignore','pipe']});let err='';p.stderr.on('data',b=>err+=b);const timer=setTimeout(()=>p.kill(),10000);
   p.on('error',reject);p.on('close',code=>{clearTimeout(timer);code===0?resolve():reject(new Error(err));});
 });
 test('junction ancestors above storage are allowed; links below storage remain refused', async t => {

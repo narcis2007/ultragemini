@@ -1,0 +1,8 @@
+{
+  "source":"https://ai.google.dev/gemini-api/docs/troubleshooting",
+  "section":"API errors, INVALID_ARGUMENT, API_KEY_INVALID (google.rpc.ErrorInfo shape)",
+  "interactionSource":"https://ai.google.dev/api/errors",
+  "interactionSection":"Error response example and error codes",
+  "generate":{"error":{"code":400,"status":"INVALID_ARGUMENT","message":"API key not valid. Please pass a valid API key.","details":[{"@type":"type.googleapis.com/google.rpc.ErrorInfo","reason":"API_KEY_INVALID","domain":"googleapis.com","metadata":{"service":"generativelanguage.googleapis.com"}}]}},
+  "interaction":{"error":{"code":"invalid_request","message":"The value 'invalid_tool_type_xyz' is not supported for 'type' at 'tools[0]'."}}
+}

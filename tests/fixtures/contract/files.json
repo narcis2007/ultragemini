@@ -1,0 +1,11 @@
+{
+  "source":"https://ai.google.dev/api/files",
+  "section":"File JSON representation; methods files.get, files.list, media.upload (UploadFileResponse)",
+  "protocolSource":"https://ai.google.dev/gemini-api/docs/files",
+  "protocolSection":"Upload a file: REST resumable upload start and finalize",
+  "note":"Reference shapes instantiated with the documented files/123-456 placeholder. Finalize wraps file; GET returns a bare File. Start uses the upload protocol's documented display_name spelling.",
+  "start":{"file":{"display_name":"example-upload"}},
+  "finalize":{"file":{"name":"files/123-456","displayName":"Welcome Image","mimeType":"video/mp4","sizeBytes":"1","uri":"https://generativelanguage.googleapis.com/v1beta/files/123-456","state":"PROCESSING"}},
+  "get":{"name":"files/123-456","displayName":"Welcome Image","mimeType":"video/mp4","sizeBytes":"1","uri":"https://generativelanguage.googleapis.com/v1beta/files/123-456","state":"ACTIVE"},
+  "list":{"files":[{"name":"files/123-456","displayName":"Welcome Image","mimeType":"video/mp4","sizeBytes":"1","uri":"https://generativelanguage.googleapis.com/v1beta/files/123-456","state":"ACTIVE"}],"nextPageToken":"next-page-placeholder"}
+}

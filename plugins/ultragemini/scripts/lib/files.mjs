@@ -69,7 +69,7 @@ export async function atomic(root, file, value, json = true) {
   }
 }
 /** Serialize read-modify-write operations between processes. */
-export async function lock(root, file, action) {
+export async function lock(root, file, action, { timeoutMs = 10000 } = {}) {
   const started = Date.now(),
     token = randomUUID();
   let handle;
@@ -98,10 +98,10 @@ export async function lock(root, file, action) {
           continue;
         }
       }
-      if (Date.now() - started > 10000) {
+      if (Date.now() - started >= timeoutMs) {
         throw new UGError('storage_busy', 'storage lock timed out');
       }
-      await pause(10 + Math.random() * 25);
+      await pause(Math.min(10 + Math.random() * 25, Math.max(1, timeoutMs - (Date.now() - started))));
     }
   }
   try {

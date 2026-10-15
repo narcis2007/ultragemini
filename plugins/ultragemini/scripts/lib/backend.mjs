@@ -6,29 +6,17 @@ import { classify } from './classify.mjs';
 import { generateUsage, interactionUsage } from './usage.mjs';
 import { intent, records, transition } from './journal.mjs';
 import { mediaFacts } from './probe.mjs';
-import { prepare, cleanupPrepared } from './prep.mjs';
+import { apiBackend } from './api-backend.mjs';
 
-/** Test-only echo, or an explicitly unavailable production API implementation. */
+/** Select a fresh API backend or the strictly gated test-only echo implementation. */
 export function backend(env = process.env) {
   const name = env.ULTRAGEMINI_BACKEND ?? 'api';
   requireThat(
     name === 'api' || (name === 'echo' && env.ULTRAGEMINI_TEST_MODE === '1'),
     'echo backend requires ULTRAGEMINI_TEST_MODE=1',
   );
-  return name === 'echo' ? echo : api;
+  return name === 'echo' ? echo : apiBackend(env);
 }
-const api = {
-  name: 'api',
-  async prepare(request, ctx, runId, keyId, signal, sourceFacts) {
-    return prepare(request, ctx, runId, signal, sourceFacts ?? (await mediaFacts(request, { signal })));
-  },
-  async generate() {
-    throw new UGError('not_implemented', 'API backend arrives in milestone 3');
-  },
-  async cleanup(request, ctx, runId, signal) {
-    return cleanupPrepared(ctx, runId, signal);
-  },
-};
 /** Obtain real read-only source facts, or deterministic test-backend facts. */
 export async function facts(request, { testMode = false, signal } = {}) {
   if (!testMode) {

@@ -82,6 +82,7 @@ export function liveLease(status, now = Date.now()) {
 }
 /** Serialize phase updates with heartbeat writes. */
 export function monitor(ctx, run, controller) {
+  const phases = process.env.ULTRAGEMINI_TEST_MODE === '1' ? [run.status.phase] : null;
   let queue = Promise.resolve(),
     stopped = false;
   const update = (changes) => {
@@ -91,6 +92,10 @@ export function monitor(ctx, run, controller) {
       run.status.updatedAt = now;
       run.status.lease.heartbeatAt = now;
       await ctx.write(path.join(run.dir, 'status.json'), run.status);
+      if (phases && changes.phase !== undefined) {
+        phases.push(changes.phase);
+        await ctx.write(path.join(run.dir, 'phase-history.json'), phases);
+      }
     });
     return queue;
   };

@@ -2,11 +2,19 @@
 
 ## 0.1.0 (unreleased)
 
+- REST backend: bounded pinned-origin HTTP, custom-schema generateContent,
+  countTokens, resumable Files uploads, processing polls, journal reconciliation,
+  fresh-controller cleanup, retries and per-attempt accounting. Interactions
+  transcription is available at module level; runner postprocessing follows later.
+- Cache lookup now precedes encoding; `prep` retains local debugging proxies.
+- Catalog doctor, strict standalone loopback fake, sanitized reference contracts,
+  cancellation and hard-kill recovery tests, and test-only media passthrough.
+
 - Offline core, project policy, bounded CLI output, durable accounting and test backend.
 - Media preparation: bounded FFprobe facts, source fingerprints, video-v1/audio-v1
   recipes, HDR tone mapping, measured invariants, real planning, scratch cleanup
   and original-source frames/contact sheets. `npm run test:media` generates all
-  acceptance fixtures locally. Network generation remains a milestone 3 stub.
+  acceptance fixtures locally.
 - Review fixes: readable runtime formatting with a 140-character gate, redirected
   parent-folder support in storage containment, and removal of `defaultPrivacy`.
 - Test backend: set `ULTRAGEMINI_TEST_MODE=1` and `ULTRAGEMINI_BACKEND=echo`.

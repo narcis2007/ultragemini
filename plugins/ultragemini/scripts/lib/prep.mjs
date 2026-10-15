@@ -240,25 +240,66 @@ export function prepArgs(media, source, spec, output) {
   return args;
 }
 
-/** Prepare every input sequentially; only generated run/media paths are written or cleaned. */
-export async function prepare(request, ctx, runId, signal, sourceFacts) {
-  const dir = await runDir(ctx, runId);
-  const mediaDir = await directory(ctx.root, dir, 'media');
+/** Resolve the exact deterministic recipe identity before encoding any source bytes. */
+export function prepIdentity(spec, tools) {
+  return {
+    recipe: spec.id,
+    filters: spec.filters,
+    audioFilters: spec.audioFilters ?? null,
+    geometry: spec.geometry,
+    fps: spec.fps,
+    audio: spec.audio,
+    ffmpeg: tools.version,
+    encoders: spec.encoders,
+    crf: spec.crf ?? null,
+  };
+}
+
+/** Probe facts are supplied by the planner; identify hashes sources and resolves recipes without encoding. */
+export async function identify(request, ctx, runId, signal, sourceFacts) {
   const tools = await prepTools(signal);
   const specs = request.media.map((m) => recipe({ ...request, mediaRole: m.role }, sourceFacts[m.id], tools));
+  const timeMap = {};
+  const sources = [];
+  for (const [i, media] of request.media.entries()) {
+    const hashed = await hashSource(media.path, media, signal);
+    sources.push({ sourcePath: media.path, snapshot: hashed.snapshot });
+    const source = sourceFacts[media.id];
+    timeMap[media.id] = {
+      sourceSha256: hashed.sha256,
+      windowStartSec: media.startSec,
+      windowEndSec: media.endSec,
+      slowdownFactor: 1,
+      sourceStartOffsetSec: source.sourceStartOffsetSec,
+      streamOffsetsSec: source.streams.map((s) => ({ index: s.index, type: s.type, offsetSec: s.offsetSec })),
+      proxyDurationSec: source.windowSec,
+      proxyVideoFps: specs[i].fps ?? undefined,
+      audioSampleRate: specs[i].audio?.sampleRate,
+      recipe: specs[i].id,
+      prepIdentity: prepIdentity(specs[i], tools),
+    };
+  }
+  return { timeMap, sourceFacts, specs, sources, tools };
+}
+
+/** Encode only on a cache miss. Measured proxy facts never change the deterministic cache identity. */
+export async function encode(request, ctx, runId, signal, identified) {
+  const dir = await runDir(ctx, runId);
+  const mediaDir = await directory(ctx.root, dir, 'media');
+  const { specs, sourceFacts, sources } = identified;
+  const timeMap = JSON.parse(JSON.stringify(identified.timeMap));
   const estimated = specs.reduce(
     (sum, spec, i) => sum + preparedEstimate(spec, sourceFacts[request.media[i].id].windowSec),
     0,
   );
   const warnings = await freeSpace(mediaDir, Math.min(estimated, RUN_PROXY_LIMIT));
-  const timeMap = {};
   const artifacts = [];
   let total = 0;
   for (const [index, media] of request.media.entries()) {
     signal?.throwIfAborted();
     const source = sourceFacts[media.id];
     const spec = specs[index];
-    const hashed = await hashSource(media.path, media, signal);
+    await assertSource(media.path, sources[index].snapshot);
     const file = await contained(ctx.root, mediaDir, `${media.id}.${spec.extension}`);
     const handle = await fs.open(file, 'wx', 0o600);
     await handle.close();
@@ -267,7 +308,7 @@ export async function prepare(request, ctx, runId, signal, sourceFacts) {
       timeoutMs: 1800000,
       maxBytes: 1024 * 1024,
     });
-    await assertSource(media.path, hashed.snapshot);
+    await assertSource(media.path, sources[index].snapshot);
     requireThat(result.code === 0, 'FFmpeg preparation failed', 'media', 1);
     const bytes = (await fs.stat(file)).size;
     total += bytes;
@@ -278,39 +319,34 @@ export async function prepare(request, ctx, runId, signal, sourceFacts) {
     if (!measured.ok) {
       throw new UGError('prep_invariant', 'proxy failed media invariants', 1, { details: measured });
     }
-    const prepIdentity = {
-      recipe: spec.id,
-      filters: spec.filters,
-      audioFilters: spec.audioFilters ?? null,
-      geometry: measured.geometry,
-      fps: spec.fps,
-      audio: spec.audio,
-      ffmpeg: tools.version,
-      encoders: spec.encoders,
-      crf: spec.crf ?? null,
-    };
     timeMap[media.id] = {
-      sourceSha256: hashed.sha256,
-      windowStartSec: media.startSec,
-      windowEndSec: media.endSec,
-      slowdownFactor: 1,
-      sourceStartOffsetSec: source.sourceStartOffsetSec,
-      streamOffsetsSec: source.streams.map((s) => ({ index: s.index, type: s.type, offsetSec: s.offsetSec })),
+      ...timeMap[media.id],
       proxyDurationSec: proxy.durationSec,
       proxyVideoFps: spec.fps ?? undefined,
       audioSampleRate: proxy.audio?.sampleRate,
       videoTimeBase: proxy.video?.timeBase ?? null,
       audioTimeBase: proxy.audio?.timeBase ?? null,
-      recipe: spec.id,
-      prepIdentity,
+      measuredGeometry: measured.geometry,
       preparedSha256: (await hashSource(file, undefined, signal)).sha256,
     };
-    artifacts.push({ id: media.id, file, bytes, sourcePath: media.path, snapshot: hashed.snapshot });
+    artifacts.push({
+      id: media.id,
+      file,
+      bytes,
+      mimeType: spec.geometry ? 'video/mp4' : 'audio/flac',
+      sourcePath: media.path,
+      snapshot: sources[index].snapshot,
+    });
     await ctx.write(path.join(dir, 'time-map.json'), timeMap);
   }
   await ctx.write(path.join(dir, 'prepared.json'), artifacts);
   await assertPreparedSources(artifacts);
   return { timeMap, sourceFacts, artifacts, warnings };
+}
+
+/** Convenience API for callers that explicitly want identification and encoding together. */
+export async function prepare(request, ctx, runId, signal, sourceFacts) {
+  return encode(request, ctx, runId, signal, await identify(request, ctx, runId, signal, sourceFacts));
 }
 
 /** Recheck sources immediately before any prepared bytes would be used. */

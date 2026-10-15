@@ -6,3 +6,5 @@ import './classify-models.test.mjs';
 import './storage.test.mjs';
 import './pipeline.test.mjs';
 import './media-core.test.mjs';
+import './rest.test.mjs';
+import './contract.test.mjs';

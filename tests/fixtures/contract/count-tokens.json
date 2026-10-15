@@ -1,0 +1,7 @@
+{
+  "source":"https://ai.google.dev/api/tokens",
+  "section":"Method models.countTokens; text-only Shell example; CountTokensResponse",
+  "note":"CamelCase reference form of the text-only contents example; the response total is the documented count of 10.",
+  "request":{"contents":[{"role":"user","parts":[{"text":"The quick brown fox jumps over the lazy dog."}]}]},
+  "response":{"totalTokens":10}
+}

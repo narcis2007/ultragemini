@@ -42,7 +42,7 @@ export async function intent(ctx, { runId, keyId, bytes = 0, uploadId = randomUU
   });
 }
 /** Move an upload record forward under an exclusive per-record lock. */
-export async function transition(ctx, uploadId, state, remoteName) {
+export async function transition(ctx, uploadId, state, remoteName, { deletedByExpiry = false } = {}) {
   identifier(uploadId, uploadPattern);
   const file = await contained(ctx.root, ctx.dir, 'journal', uploadId + '.json');
   return lock(ctx.root, file + '.lock', async () => {
@@ -52,13 +52,16 @@ export async function transition(ctx, uploadId, state, remoteName) {
       'backwards or invalid journal transition',
     );
     if (remoteName !== undefined) {
-      requireThat(/^files\/[a-zA-Z0-9_-]{1,128}$/.test(remoteName), 'invalid remote file name');
+      requireThat(/^files\/[a-z0-9-]{1,40}$/.test(remoteName), 'invalid remote file name');
       r.remoteName = remoteName;
     }
     if (state === 'created') {
       requireThat(r.remoteName, 'created needs remoteName');
     }
     r.state = state;
+    if (deletedByExpiry) {
+      r.deletedByExpiry = true;
+    }
     r.updatedAt = new Date().toISOString();
     r.attempts++;
     await atomic(ctx.root, file, r);

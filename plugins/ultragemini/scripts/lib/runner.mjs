@@ -1,5 +1,4 @@
 import path from 'node:path';
-import { setTimeout as pause } from 'node:timers/promises';
 import { readRequest, validateRequest } from './request.mjs';
 import { loadPolicy, privacyGate, providerOrigin, keyId } from './policy.mjs';
 import { project, claim, newRunId, monitor } from './store.mjs';
@@ -7,18 +6,21 @@ import { home, identifier } from './paths.mjs';
 import { backend, facts } from './backend.mjs';
 import { plan } from './planning.mjs';
 import { gc } from './maintenance.mjs';
-import { cacheIdentity, cacheKey, cacheRead, cacheWrite } from './cache.mjs';
+import { cacheIdentity, cacheKey, cacheWrite } from './cache.mjs';
+import { cachedOrEncode } from './cache-pipeline.mjs';
 import { validateValue } from './schema.mjs';
 import { providerSchema, mapTimes } from './timebind.mjs';
-import { budget } from './budget.mjs';
+import { budget, reservation } from './budget.mjs';
 import { ledgerEvent } from './ledger.mjs';
 import { sumUsage, zeroUsage } from './usage.mjs';
 import { envelope } from './envelope.mjs';
 import { diagnostic } from './output.mjs';
 import { UGError } from './errors.mjs';
 import { assertPreparedSources } from './prep.mjs';
+import { restClient, wait } from './rest.mjs';
+import { failedResponse } from './attempt.mjs';
 
-/** Execute the complete offline core pipeline through a replaceable backend. */
+/** Execute one bounded run through identification, cache, preparation and a replaceable backend. */
 export async function run(options) {
   const started = Date.now(),
     date = new Date(started).toISOString(),
@@ -46,7 +48,7 @@ export async function run(options) {
     throw new UGError('not_implemented', 'presets and transcription postprocessing arrive in milestone 4');
   }
   if (options.planOnly) {
-    const sourceFacts = await facts(r, { testMode: impl.name === 'echo' });
+    const sourceFacts = await facts(r, { testMode: impl.name === 'echo' || impl.synthetic });
     const p = plan(r, sourceFacts, date);
     delete p.inputTokens;
     delete p.minutes;
@@ -70,7 +72,9 @@ export async function run(options) {
   }
   const ctx = await project(root, policy),
     kid = await keyId(root, process.env[policy.provider.keyEnv]);
+  const gcStarted = Date.now();
   await gc(ctx, kid, { limitMs: 5000 });
+  const gcRemaining = Math.max(0, 5000 - (Date.now() - gcStarted));
   const runId = options.runId ?? newRunId(),
     record = await claim(ctx, runId, r);
   diagnostic(`runId: ${runId}`);
@@ -99,7 +103,10 @@ export async function run(options) {
   try {
     await ctx.write(path.join(record.dir, 'request.json'), r);
     await phase('prepare');
-    const sourceFacts = await facts(r, { testMode: impl.name === 'echo', signal: controller.signal });
+    const sourceFacts = await facts(r, {
+      testMode: impl.name === 'echo' || impl.synthetic,
+      signal: controller.signal,
+    });
     if (impl.name === 'api') {
       await ctx.write(path.join(record.dir, 'probe.json'), sourceFacts);
     }
@@ -111,17 +118,27 @@ export async function run(options) {
     }
     clearTimeout(timer);
     timer = setTimeout(() => controller.abort(new UGError('timeout', 'run deadline exceeded')), remaining);
-    const prepared = await impl.prepare(r, ctx, runId, kid, controller.signal, sourceFacts);
-    timeMap = prepared.timeMap;
-    warnings.push(...(prepared.warnings ?? []));
+    const identified = await (impl.identify ?? impl.prepare)(
+      r,
+      ctx,
+      runId,
+      kid,
+      controller.signal,
+      sourceFacts,
+    );
+    timeMap = identified.timeMap;
     const key = cacheKey(cacheIdentity(r, policy.projectId, origin + ':' + impl.name, timeMap));
     await watch.update({ cacheKeysInUse: [key] });
-    const validate = (analysis) => {
+    const validate = (analysis, entry) => {
       validateValue(analysis, r.schema);
-      return mapTimes(analysis, r.timeBindings, timeMap, { mapped: true, kind: r.kind }).analysis;
+      return mapTimes(analysis, r.timeBindings, entry?.timeMap ?? timeMap, { mapped: true, kind: r.kind })
+        .analysis;
     };
-    const hit = r.cache === 'use' ? await cacheRead(ctx, key, r.privacy, validate) : null;
+    const { hit, prepared } = await cachedOrEncode(ctx, r, key, validate, async () => {
+      return impl.encode ? impl.encode(r, ctx, runId, kid, controller.signal, identified) : identified;
+    });
     if (hit) {
+      timeMap = hit.timeMap ?? timeMap;
       result = validate(hit.analysis);
       modelVersion = hit.modelVersion;
       cachedUsage = hit.usage;
@@ -132,26 +149,54 @@ export async function run(options) {
       };
       await ledgerEvent(ctx, { runId, type: 'cache_hit', model: r.model, privacy: r.privacy, usd: 0 });
     } else {
-      await phase('count');
-      if (prepared.artifacts) {
-        await assertPreparedSources(prepared.artifacts);
+      timeMap = prepared.timeMap;
+      warnings.push(...(prepared.warnings ?? []));
+      // No provider operation, including orphan reconciliation or countTokens, precedes this read-only fit.
+      await account.fit(p.estimatedCostUsd.high);
+      let reserveUsd = p.estimatedCostUsd.high;
+      if (impl.name === 'api') {
+        const deadline = started + p.deadlineSec * 1000;
+        await gc(ctx, kid, {
+          limitMs: gcRemaining,
+          signal: controller.signal,
+          client: restClient(policy, { deadline: Math.min(deadline, Date.now() + gcRemaining) }),
+        });
+        const counted = await impl.count(
+          r,
+          ctx,
+          runId,
+          kid,
+          controller.signal,
+          prepared,
+          deadline,
+          warnings,
+          p.inputTokens,
+          phase,
+          () => account.fit(p.estimatedCostUsd.high),
+        );
+        reserveUsd = reservation(r, counted, p.minutes, date);
       }
-      await phase('upload');
-      await impl.upload?.(r, ctx, runId, kid);
-      await phase('process');
+      if (impl.name === 'echo') {
+        await phase('count');
+        await phase('upload');
+        await impl.upload?.(r, ctx, runId, kid);
+        await phase('process');
+      }
       const usages = [];
       for (let attempt = 1; attempt <= 4; attempt++) {
         await phase('generate');
-        const reserved = p.estimatedCostUsd.high;
+        const reserved = reserveUsd;
         await account.reserve(attempt, reserved);
         attempts = attempt;
-        await watch.update({ budget: await account.snapshot() });
-        let sent = false;
+        let sent = false,
+          response,
+          resolved = false;
         try {
+          await watch.update({ budget: await account.snapshot() });
           if (prepared.artifacts) {
             await assertPreparedSources(prepared.artifacts);
           }
-          const response = await impl.generate(r, {
+          response = await impl.generate(r, {
             signal: controller.signal,
             attempt,
             sent: () => {
@@ -168,6 +213,10 @@ export async function run(options) {
             cost === null ? reserved : cost,
             response.usage,
           );
+          resolved = true;
+          if (response.error) {
+            throw response.error;
+          }
           await phase('postprocess');
           validateValue(response.analysis, providerSchema(r.schema, r.timeBindings));
           const mapped = mapTimes(response.analysis, r.timeBindings, timeMap, { kind: r.kind });
@@ -179,24 +228,35 @@ export async function run(options) {
           }
           break;
         } catch (e) {
+          const rawResponse = response?.raw ?? e.raw;
+          const certainlyNoBill = e.certainNoBill;
           if (controller.signal.aborted) {
             e = controller.signal.reason;
           }
-          await account.outcome(
-            attempt,
-            sent && !e.certainNoBill ? 'uncertain' : 'release',
-            sent && !e.certainNoBill ? reserved : 0,
-          );
+          if (!resolved) {
+            await account.outcome(
+              attempt,
+              sent && !certainlyNoBill ? 'uncertain' : 'release',
+              sent && !certainlyNoBill ? reserved : 0,
+            );
+          }
+          try {
+            await failedResponse(ctx, record.dir, r.privacy, attempt, rawResponse);
+          } catch {
+            warnings.push({ code: 'diagnostics_failed', detail: 'failed response could not be retained' });
+          }
           if (!e.retryable || attempt >= 4 || (e.maxRetries && attempt > e.maxRetries)) {
             throw e;
           }
-          try {
-            await pause(r.meta.echoBackoffMs ?? Math.min(30000, 1000 * 2 ** (attempt - 1)), undefined, {
-              signal: controller.signal,
-            });
-          } catch {
-            throw controller.signal.reason;
-          }
+          await phase('backoff');
+          const delay =
+            impl.name === 'echo' && r.meta.echoBackoffMs !== undefined
+              ? r.meta.echoBackoffMs
+              : (e.retryAfterMs ?? Math.min(30000, 1000 * 2 ** (attempt - 1)) * (0.8 + Math.random() * 0.4));
+          await wait(
+            Math.min(delay, Math.max(1, started + p.deadlineSec * 1000 - Date.now())),
+            controller.signal,
+          );
         }
       }
     }
@@ -207,7 +267,11 @@ export async function run(options) {
     error = controller.signal.aborted ? controller.signal.reason : e;
   } finally {
     clearTimeout(timer);
-    await watch.update({ phase: 'cleanup', budget: await account.snapshot() });
+    try {
+      await watch.update({ phase: 'cleanup', budget: await account.snapshot() });
+    } catch (failure) {
+      error ??= failure;
+    }
     const fresh = new AbortController(),
       cleanupTimer = setTimeout(
         () => fresh.abort(new UGError('timeout', 'cleanup deadline exceeded')),
@@ -237,9 +301,15 @@ export async function run(options) {
     warnings,
     modelVersion,
     error,
+    mediaTransports: impl.mediaTransports,
   });
   if (cleanup) {
     value.provenance.cleanup = cleanup;
+    for (const media of value.provenance.media) {
+      if (media.transport === 'file' && cleanup.remoteDeleted?.[media.id] !== undefined) {
+        media.remoteDeleted = cleanup.remoteDeleted[media.id];
+      }
+    }
   }
   if (error?.details) {
     const file = path.join(record.dir, 'detail.json'),

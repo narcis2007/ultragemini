@@ -18,6 +18,7 @@ import { grabFrame, createContactSheet } from '../plugins/ultragemini/scripts/li
 import { mapTimes } from '../plugins/ultragemini/scripts/lib/timebind.mjs';
 import { readJson } from '../plugins/ultragemini/scripts/lib/files.mjs';
 import { child } from '../plugins/ultragemini/scripts/lib/doctor.mjs';
+import { fakeGemini } from '../tests/fixtures/fake-gemini.mjs';
 
 test('media acceptance: real recipes, timeline invariants and original-source frames', async (t) => {
   const s = await setup(t);
@@ -228,9 +229,17 @@ test('media acceptance: real recipes, timeline invariants and original-source fr
   );
 
   await t.test(
-    'real API plan-only probes duration; real run reaches generate then cleans proxies',
+    'real API plan-only, Files generation, cleanup and cached rerun without an encode',
     async () => {
-      const env = { ...s.env, ULTRAGEMINI_BACKEND: 'api' };
+      const fake = await fakeGemini();
+      t.after(() => fake.close());
+      const env = {
+        ...s.env,
+        ULTRAGEMINI_BACKEND: 'api',
+        ULTRAGEMINI_API_BASE_URL: fake.url,
+        ULTRAGEMINI_TRANSPORT: 'files',
+        ULTRAGEMINI_TEST_POLL_MS: '10',
+      };
       const request = { ...s.request, meta: {}, media: [{ id: 'clip', role: 'video', path: files.cfr }] };
       const file = await s.save(request);
       const before = await fs.readdir(path.join(s.ctx.dir, 'runs'));
@@ -240,8 +249,9 @@ test('media acceptance: real recipes, timeline invariants and original-source fr
       assert.ok(planned.json.deadlineSec >= 130);
       assert.deepEqual(await fs.readdir(path.join(s.ctx.dir, 'runs')), before);
       const run = await cli(['run', '--request', file], { env, cwd: s.projectRoot });
-      assert.equal(run.code, 1, run.stdout);
-      assert.equal(run.json.error.kind, 'not_implemented');
+      assert.equal(run.code, 0, run.stdout);
+      assert.equal(run.json.provenance.media[0].remoteDeleted, true);
+      assert.equal(fake.state.files.size, 0);
       assert.equal(run.json.provenance.attempts, 1);
       assert.equal(run.json.provenance.cleanup.completed, true);
       const dir = path.join(s.ctx.dir, 'runs', run.json.runId);
@@ -249,6 +259,34 @@ test('media acceptance: real recipes, timeline invariants and original-source fr
       assert.equal((await readJson(path.join(dir, 'time-map.json'))).clip.recipe, 'video-v1');
       await assert.rejects(() => fs.access(path.join(dir, 'media')));
       assert.ok((await readJson(path.join(dir, 'prepared.json'))).length);
+      const hit = await cli(['run', '--request', file], { env, cwd: s.projectRoot });
+      assert.equal(hit.code, 0, hit.stdout);
+      assert.equal(hit.json.provenance.cache.hit, true);
+      const hitDir = path.join(s.ctx.dir, 'runs', hit.json.runId);
+      await assert.rejects(() => fs.access(path.join(hitDir, 'invariant-clip.json')));
+      await assert.rejects(() => fs.access(path.join(hitDir, 'prepared.json')));
+    },
+  );
+
+  await t.test(
+    'prep retains local proxies, uses no privacy gate or ledger, and gc honours retention',
+    async () => {
+      const request = {
+        ...s.request,
+        privacy: 'client',
+        meta: {},
+        media: [{ id: 'clip', role: 'video', path: files.cfr }],
+      };
+      const file = await s.save(request);
+      const before = await fs.readFile(path.join(s.ctx.dir, 'ledger.jsonl'), 'utf8');
+      const result = await s.cli(['prep', '--request', file, '--project-root', s.projectRoot]);
+      assert.equal(result.code, 0, result.stdout);
+      const full = result.json.paged ? await readJson(result.json.paged.file) : result.json;
+      assert.equal(full.invariants.clip.ok, true);
+      await fs.access(full.proxies[0].file);
+      assert.equal((await s.cli(['gc'])).code, 0);
+      await fs.access(full.proxies[0].file);
+      assert.equal(await fs.readFile(path.join(s.ctx.dir, 'ledger.jsonl'), 'utf8'), before);
     },
   );
 

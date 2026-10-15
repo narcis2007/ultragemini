@@ -77,7 +77,7 @@ export async function cacheRead(ctx, key, privacy, validate) {
     ) {
       return null;
     }
-    await validate(entry.analysis);
+    await validate(entry.analysis, entry);
     return entry;
   } catch (e) {
     if (e.kind === 'path') {
@@ -99,6 +99,7 @@ export async function cacheWrite(ctx, key, { request, runId, analysis, usage, mo
     modelVersion,
     usage,
     prepIdentity: request.media.map((m) => timeMap[m.id].prepIdentity),
+    timeMap,
     analysis,
   });
 }

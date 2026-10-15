@@ -1,0 +1,9 @@
+{
+  "source":"https://ai.google.dev/gemini-api/docs/transcribe",
+  "section":"Word-level timestamps: REST request",
+  "responseSource":"https://ai.google.dev/api/interactions",
+  "responseSection":"Interaction model_output TextContent annotations WordInfo, Usage JSON representations",
+  "note":"URI replaced by documented YOUR_FILE_URI placeholder; store:false added per privacy contract. WordInfo schema instantiated with example offsets; no invented SDK nesting.",
+  "request":{"model":"gemini-3.5-transcribe","store":false,"input":[{"type":"audio","uri":"YOUR_FILE_URI","mime_type":"audio/mp3"}],"generation_config":{"transcription_config":{"language_codes":["en-US"],"mode":{"type":"verbatim","timestamp_granularities":["word"]}}}},
+  "response":{"id":"interaction-placeholder","object":"interaction","status":"completed","steps":[{"type":"model_output","content":[{"type":"text","text":"Hello world","annotations":[{"type":"word_info","text":"Hello","start_offset":"0.100s","end_offset":"0.450s","start_index":0,"end_index":5},{"type":"word_info","text":"world","start_offset":"0.500s","end_offset":"0.850s","start_index":6,"end_index":11}]}]}],"usage":{"total_input_tokens":7,"total_output_tokens":20,"total_thought_tokens":22,"total_tokens":49,"total_cached_tokens":0,"total_tool_use_tokens":0,"input_tokens_by_modality":[{"modality":"text","tokens":7}]}}
+}

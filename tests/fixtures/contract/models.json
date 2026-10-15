@@ -1,0 +1,6 @@
+{
+  "source":"https://ai.google.dev/api/models",
+  "section":"ListModelsResponse and Model JSON representations",
+  "note":"Reference fields instantiated for the default model; pagination token is a sanitized placeholder.",
+  "response":{"models":[{"name":"models/gemini-3.8-flash","baseModelId":"gemini-3.8-flash","version":"001","displayName":"Gemini 3.8 Flash","inputTokenLimit":1048576,"outputTokenLimit":65536,"supportedGenerationMethods":["generateContent","countTokens"]}],"nextPageToken":"next-page-placeholder"}
+}
