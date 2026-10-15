@@ -27,6 +27,10 @@ export function redact(text) {
   }
   return result.replace(/https?:\/\/[^\s"<>\\]*(?:upload|resumable)[^\s"<>\\]*/gi, '[REDACTED_UPLOAD_URL]');
 }
+/** Format an RFC6901 diagnostic path, redacting each segment before escaping its characters. */
+export function diagnosticPath(parts) {
+  return parts.map((part) => '/' + redact(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
+}
 /** Redact JSON keys and values without corrupting JSON escapes. */
 export function clean(value) {
   if (typeof value === 'string') {

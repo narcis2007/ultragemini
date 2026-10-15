@@ -1,4 +1,5 @@
 import { requireThat, strict, choice, UGError } from './errors.mjs';
+import { diagnosticPath } from './output.mjs';
 
 /** Parse an RFC6901-style pointer, with array wildcard support. */
 export function segments(pointer) {
@@ -193,8 +194,8 @@ export function mapTimes(
   const checkReference = (trail) => {
     const mediaId = get(out, trail);
     if (!ids.includes(mediaId)) {
-      const path = '/' + trail.map((part) => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/');
-      invalidReferences.set(path, { path, mediaId });
+      const path = diagnosticPath(trail);
+      invalidReferences.set(JSON.stringify(trail), { path, mediaId });
     }
   };
   const visit = (value, trail = []) => {
@@ -261,7 +262,7 @@ export function mapTimes(
       const sourceBounded =
         b.kind === 'duration' ? result : Math.max(m.windowStartSec, Math.min(m.windowEndSec, result));
       if (v !== clamped || sourceBounded !== result) {
-        warnings.push({ code: 'time_clamped', detail: b.path });
+        warnings.push({ code: 'time_clamped', detail: diagnosticPath(segments(b.path)) });
       }
       result = sourceBounded;
       get(out, trail.slice(0, -1))[trail.at(-1)] = result;

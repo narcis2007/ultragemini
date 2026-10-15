@@ -1,4 +1,5 @@
 import { requireThat, strict, number, UGError } from './errors.mjs';
+import { diagnosticPath, redact } from './output.mjs';
 
 const keywords = [
   'type',
@@ -171,12 +172,12 @@ export function validateValue(value, schema) {
     if (object(v)) {
       for (const k of s.required ?? []) {
         if (!Object.hasOwn(v, k)) {
-          errors.push(`${at}: missing ${k}`);
+          errors.push(`${at}: missing ${redact(k)}`);
         }
       }
       for (const [k, child] of Object.entries(v)) {
         if (Object.hasOwn(s.properties ?? {}, k)) {
-          visit(child, s.properties[k], `${at}/${k}`);
+          visit(child, s.properties[k], at + diagnosticPath([k]));
         } else if (s.additionalProperties === false) {
           errors.push(`${at}: unexpected property`);
         }
