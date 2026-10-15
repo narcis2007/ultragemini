@@ -5,6 +5,14 @@ import { requireThat, UGError } from './errors.mjs';
 
 export const RUN_ID = /^[a-z0-9][a-z0-9-]{7,63}$/;
 export const CACHE_KEY = /^[0-9a-f]{64}$/;
+/** Reject network and device namespaces before any filesystem operation on an operator path. */
+export function localPath(value) {
+  requireThat(typeof value === 'string' && value.length > 0 && !value.includes('\0'), 'invalid local path');
+  for (const candidate of [value, path.win32.normalize(value), path.posix.normalize(value)]) {
+    requireThat(!/^[\\/]{2}/u.test(candidate), 'network and device paths are refused', 'path', 2);
+  }
+  return value;
+}
 /** Resolve the isolated storage root. */
 export function home(env = process.env) {
   const root = path.resolve(env.ULTRAGEMINI_HOME || path.join(os.homedir(), '.ultragemini'));

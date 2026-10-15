@@ -1,5 +1,5 @@
 import path from 'node:path';
-import { readRequest, validateRequest } from './request.mjs';
+import { readRequest, validateRequest, requestStructure } from './request.mjs';
 import { loadPolicy, privacyGate, providerOrigin, keyId } from './policy.mjs';
 import { project, claim, newRunId, monitor } from './store.mjs';
 import { home, identifier } from './paths.mjs';
@@ -8,22 +8,24 @@ import { plan } from './planning.mjs';
 import { gc } from './maintenance.mjs';
 import { budget } from './budget.mjs';
 import { envelope } from './envelope.mjs';
-import { diagnostic, addSecrets } from './output.mjs';
+import { diagnostic, addSecrets, clean } from './output.mjs';
 import { UGError } from './errors.mjs';
 import { restClient } from './rest.mjs';
 import { execute } from './execute.mjs';
 import { inventory } from './batch.mjs';
+import { accountingDate } from './clock.mjs';
 
 /** Execute one parent run with one lease, deadline and whole-run budget, optionally across inventory batches. */
 export async function run(options) {
   const env = options.env ?? process.env;
   const started = Date.now(),
-    date = new Date(started).toISOString(),
+    date = accountingDate(env),
     root = home(env);
   if (options.runId) {
     identifier(options.runId);
   }
   const raw = await readRequest(options.request);
+  const structure = requestStructure(raw);
   let policy, policyError;
   try {
     policy = await loadPolicy(raw?.projectRoot ?? process.cwd());
@@ -31,11 +33,11 @@ export async function run(options) {
   } catch (error) {
     policyError = error;
   }
-  const r = await validateRequest(raw);
   if (policyError) {
     throw policyError;
   }
-  privacyGate(policy, r.privacy);
+  privacyGate(policy, structure.privacy);
+  const r = await validateRequest(raw);
   const origin = providerOrigin(policy, env),
     impl = backend(env);
   const sourceFacts = async (signal) =>
@@ -63,7 +65,7 @@ export async function run(options) {
       root,
     };
   }
-  const ctx = await project(root, policy),
+  const ctx = await project(root, policy, env),
     kid = await keyId(root, env[policy.provider.keyEnv]);
   const gcStarted = Date.now();
   await gc(ctx, kid, { limitMs: 5000 });
@@ -193,7 +195,7 @@ export async function run(options) {
   }
   if (error?.details) {
     const file = path.join(record.dir, 'detail.json'),
-      text = JSON.stringify(error.details);
+      text = JSON.stringify(clean(error.details));
     await ctx.write(
       file,
       Buffer.byteLength(text) > 1024 * 1024 - 64

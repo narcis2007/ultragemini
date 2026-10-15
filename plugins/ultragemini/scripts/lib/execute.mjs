@@ -6,7 +6,7 @@ import { validateValue } from './schema.mjs';
 import { providerSchema, mapTimes } from './timebind.mjs';
 import { reservation } from './budget.mjs';
 import { ledgerEvent } from './ledger.mjs';
-import { sumUsage, zeroUsage } from './usage.mjs';
+import { sumUsage, zeroUsage, unknownUsage } from './usage.mjs';
 import { failedResponse } from './attempt.mjs';
 import { assertPreparedSources } from './prep.mjs';
 import { wait } from './rest.mjs';
@@ -51,10 +51,19 @@ export async function execute({
     if (r.kind === 'transcribe') {
       validateTranscript(analysis);
     } else {
-      validateValue(analysis, r.schema);
+      validateValue(analysis, providerSchema(r.schema, r.timeBindings));
     }
-    return mapTimes(analysis, r.timeBindings, entry?.timeMap ?? out.timeMap, { mapped: true, kind: r.kind })
-      .analysis;
+    const mapped = mapTimes(analysis, r.timeBindings, entry?.timeMap ?? out.timeMap, {
+      mapped: true,
+      kind: r.kind,
+    });
+    if (r.kind === 'transcribe') {
+      validateTranscript(mapped.analysis);
+    } else {
+      validateValue(mapped.analysis, r.schema);
+    }
+    out.warnings.push(...mapped.warnings);
+    return mapped.analysis;
   };
   try {
     await phase('prepare');
@@ -190,11 +199,17 @@ export async function execute({
         const certain = failure.certainNoBill;
         const error = signal.aborted ? signal.reason : failure;
         if (!resolved) {
+          const usage = sent && !certain ? unknownUsage() : undefined;
+          if (usage) {
+            usages.push(usage);
+            out.usage = sumUsage(usages);
+          }
           out.attemptUsage.push(
             await account.outcome(
               attempt,
               sent && !certain ? 'uncertain' : 'release',
               sent && !certain ? reserveUsd : 0,
+              usage,
             ),
           );
         }

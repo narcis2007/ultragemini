@@ -40,7 +40,7 @@ export async function readJson(file, optional = false, max = 8 * 1024 * 1024) {
   }
 }
 /** Publish private redacted text using temp+rename, retrying Windows sharing failures. */
-export async function atomic(root, file, value, json = true) {
+export async function atomic(root, file, value, json = true, { rename = fs.rename, wait = pause } = {}) {
   await directory(root, path.dirname(file));
   await contained(root, file);
   const temp = `${file}.${randomUUID()}.tmp`;
@@ -55,13 +55,13 @@ export async function atomic(root, file, value, json = true) {
     for (let attempt = 0; ; attempt++) {
       try {
         await contained(root, file);
-        await fs.rename(temp, file);
+        await rename(temp, file);
         break;
       } catch (e) {
-        if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || attempt >= 8) {
+        if (!['EPERM', 'EBUSY', 'EACCES'].includes(e.code) || attempt >= 20) {
           throw e;
         }
-        await pause(15 * (attempt + 1));
+        await wait(Math.min(25 * (attempt + 1), 200));
       }
     }
   } finally {
@@ -69,16 +69,29 @@ export async function atomic(root, file, value, json = true) {
   }
 }
 /** Serialize read-modify-write operations between processes. */
-export async function lock(root, file, action, { timeoutMs = 10000 } = {}) {
+export async function lock(root, file, action, { timeoutMs = 10000, onStale, onWait } = {}) {
   const started = Date.now(),
     token = randomUUID();
   let handle;
   while (!handle) {
-    await contained(root, file);
     try {
+      await contained(root, file);
       handle = await fs.open(file, 'wx', 0o600);
       await handle.writeFile(JSON.stringify({ pid: process.pid, token }));
     } catch (e) {
+      if (handle) {
+        await handle.close();
+        handle = undefined;
+        await fs.rm(file, { force: true });
+      }
+      if (['EPERM', 'EBUSY', 'EACCES'].includes(e.code)) {
+        if (Date.now() - started >= timeoutMs) {
+          throw new UGError('storage_busy', 'storage lock timed out');
+        }
+        await onWait?.();
+        await pause(Math.min(25, Math.max(1, timeoutMs - (Date.now() - started))));
+        continue;
+      }
       if (e.code !== 'EEXIST') {
         throw e;
       }
@@ -94,13 +107,28 @@ export async function lock(root, file, action, { timeoutMs = 10000 } = {}) {
           }
         }
         if (!alive) {
-          await fs.rm(file, { force: true });
-          continue;
+          await onStale?.(owner);
+          // Only one reclaimer may compare and remove a particular dead generation.
+          // The recovery guard uses the same lock protocol, so a killed reclaimer is recoverable too.
+          const guard = `${file}.reclaim`;
+          await lock(
+            root,
+            guard,
+            async () => {
+              const current = await readJson(file, true).catch(() => null);
+              const latest = await fs.stat(file).catch(() => null);
+              if (current?.token === owner?.token && latest?.mtimeMs === st.mtimeMs) {
+                await fs.rm(file, { force: true });
+              }
+            },
+            { timeoutMs: Math.max(0, timeoutMs - (Date.now() - started)) },
+          );
         }
       }
       if (Date.now() - started >= timeoutMs) {
         throw new UGError('storage_busy', 'storage lock timed out');
       }
+      await onWait?.();
       await pause(Math.min(10 + Math.random() * 25, Math.max(1, timeoutMs - (Date.now() - started))));
     }
   }

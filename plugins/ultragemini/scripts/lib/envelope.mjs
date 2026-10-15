@@ -1,4 +1,5 @@
 import { zeroUsage } from './usage.mjs';
+import { redact } from './output.mjs';
 export const RUNNER_VERSION = '0.1.0';
 /** Build a new invocation envelope; cached envelopes are never reused. */
 export function envelope(
@@ -45,7 +46,7 @@ export function envelope(
           error: {
             kind: error.kind ?? 'execution',
             retryable: error.retryable ?? false,
-            message: String(error.message).slice(0, 500),
+            message: redact(error.message).slice(0, 500),
             provider: error.provider ?? {},
           },
         }

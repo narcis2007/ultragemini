@@ -64,21 +64,38 @@ export async function transcribe(client, options, signal, interval = 2000, sent)
     timeoutMs: Infinity,
     sent,
   });
-  while (['queued', 'in_progress'].includes(body.status)) {
-    const id = String(body.id).replace(/^interactions\//, '');
-    requireThat(/^[a-zA-Z0-9_-]{1,200}$/.test(id), 'invalid interaction id', 'provider_output', 1);
-    const remaining = (client.deadline ?? Infinity) - Date.now();
-    if (remaining <= 0) {
-      throw new UGError('timeout', 'interaction deadline exceeded');
-    }
-    await wait(Math.min(interval, remaining), signal);
-    ({ body } = await client.request('/v1beta/interactions/' + id, { signal, timeoutMs: Infinity }));
-  }
+  const acceptedId = String(body.id ?? '').replace(/^interactions\//, '');
   try {
+    while (['queued', 'in_progress'].includes(body.status)) {
+      const id = acceptedId;
+      requireThat(/^[a-zA-Z0-9_-]{1,200}$/.test(id), 'invalid interaction id', 'provider_output', 1);
+      const remaining = (client.deadline ?? Infinity) - Date.now();
+      if (remaining <= 0) {
+        throw new UGError('timeout', 'interaction deadline exceeded');
+      }
+      await wait(Math.min(interval, remaining), signal);
+      try {
+        ({ body } = await client.request('/v1beta/interactions/' + id, { signal, timeoutMs: Infinity }));
+      } catch (error) {
+        if (!error.retryable || signal?.aborted) {
+          throw error;
+        }
+        const remaining = (client.deadline ?? Infinity) - Date.now();
+        if (remaining <= 0) {
+          throw new UGError('timeout', 'interaction deadline exceeded');
+        }
+        await wait(Math.min(error.retryAfterMs ?? interval, remaining), signal);
+      }
+    }
     return { ...parseInteraction(body), modelVersion: body.modelVersion ?? body.model, raw: body };
   } catch (error) {
-    error.usage = interactionUsage(body.usage);
-    error.raw = body;
+    // Once accepted, an error from a read does not establish the generation's billing outcome.
+    error.certainNoBill = false;
+    error.retryable = false;
+    if (body.status === 'completed' || body.status === 'failed') {
+      error.usage = interactionUsage(body.usage);
+      error.raw = body;
+    }
     throw error;
   }
 }

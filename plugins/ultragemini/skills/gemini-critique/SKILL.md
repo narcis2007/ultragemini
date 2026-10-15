@@ -88,4 +88,4 @@ Use gemini-3.8-flash for watch, inventory, cuts/timing and every intermediate ch
 
 Check every consequential finding with `frames` on the original before acting on it. For continuity or edge artifacts, grab both sides of the proposed boundary; for speech/caption claims also review the original audio. Scores vary by about ±1 point between runs, so findings are a checklist of severity, time, issue and fix. Do not treat a changed score as proof of an improvement.
 
-Vision timestamps are coarse, about 1 s, even when sampled at fps 4. Non-speech audio facts are not trusted. Never use vision timing for captions. Transcription timing agreement was median 0.08 s and worst 1.04 s against a comparator, not verified accuracy.
+At fps 4, cut times were within 0.15 s on one Reel. Phrase and event times can be off by about 1 s. All times are proposals to verify with `frames`. Non-speech audio facts are not trusted. Never use vision timing for captions. Transcription timing agreement was median 0.08 s and worst 1.04 s against a comparator, not verified accuracy.

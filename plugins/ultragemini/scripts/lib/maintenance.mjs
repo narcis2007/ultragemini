@@ -5,7 +5,7 @@ import { contained, remove, identifier, RUN_ID, CACHE_KEY } from './paths.mjs';
 import { readJson, lock } from './files.mjs';
 import { runDir, liveLease, cancelRun } from './store.mjs';
 import { records, transition } from './journal.mjs';
-import { recoverReservations, readLedger, totals } from './ledger.mjs';
+import { recoverReservations, readLedger, totals, openReservations } from './ledger.mjs';
 import { envelope } from './envelope.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { cleanupPrepared } from './prep.mjs';
@@ -21,10 +21,9 @@ export async function active(ctx, { deadline = Infinity } = {}) {
     requireThat(Date.now() < deadline, 'maintenance deadline exceeded', 'maintenance_timeout', 1);
     if (RUN_ID.test(id)) {
       const dir = await runDir(ctx, id),
-        status = await readJson(await contained(ctx.root, dir, 'status.json'), true),
-        result = await readJson(await contained(ctx.root, dir, 'result.json'), true);
-      const live = !result && liveLease(status);
-      runs.push({ id, dir, status, result, live });
+        status = await readJson(await contained(ctx.root, dir, 'status.json'), true, 128 * 1024);
+      const live = liveLease(status);
+      runs.push({ id, dir, status, live });
       if (live) {
         for (const key of status?.cacheKeysInUse ?? []) {
           keys.add(key);
@@ -35,7 +34,7 @@ export async function active(ctx, { deadline = Infinity } = {}) {
   return { runs, keys };
 }
 /** Recover dead owners, reconcile same-key remote files, and expire inactive local artifacts. */
-export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}) {
+export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, afterSnapshot } = {}) {
   const start = Date.now(),
     report = { recovered: [], removed: [], pending: [], skippedKeys: [] };
   return lock(
@@ -43,6 +42,7 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}
     await contained(ctx.root, ctx.dir, 'gc.lock'),
     async () => {
       const snapshot = await active(ctx, { deadline: start + limitMs });
+      await afterSnapshot?.();
       for (const r of snapshot.runs) {
         if (Date.now() - start >= limitMs) {
           break;
@@ -51,10 +51,10 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}
           continue;
         }
         // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
-        if (r.status && !r.result?.provenance?.retainedPreparation) {
+        if (r.status && !r.status.retainedPreparation) {
           await cleanupPrepared(ctx, r.id, new AbortController().signal);
         }
-        if (!r.result && r.status) {
+        if (!r.status?.state && r.status) {
           await recoverReservations(ctx, r.id);
           const request = (await readJson(await contained(ctx.root, r.dir, 'request.json'), true)) ?? {};
           const result = envelope(request, r.id, ctx.policy, {
@@ -66,16 +66,30 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}
           r.status.state = 'abandoned';
           r.status.phase = 'cleanup';
           await ctx.write(path.join(r.dir, 'status.json'), r.status);
-          r.result = result;
           report.recovered.push(r.id);
         }
       }
-      const pendingRuns = new Set();
+      // Reservations outlive run directories (purge, retention, or an interrupted cleanup).
+      const reserved = new Set(openReservations(await readLedger(ctx)).map((e) => e.runId));
+      for (const id of reserved) {
+        if (Date.now() - start >= limitMs) {
+          break;
+        }
+        const status = await currentStatus(ctx, id);
+        if (status !== undefined && !liveLease(status)) {
+          await recoverReservations(ctx, id);
+        }
+      }
       for (const r of await records(ctx)) {
         if (Date.now() - start >= limitMs) {
           break;
         }
-        if (snapshot.runs.some((run) => run.id === r.runId && run.live)) {
+        const status = await currentStatus(ctx, r.runId);
+        if (
+          liveLease(status) ||
+          (!status && Date.now() - Date.parse(r.updatedAt) < 120000) ||
+          status === undefined
+        ) {
           continue;
         }
         if (r.state !== 'deleted') {
@@ -92,7 +106,6 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}
               linked.close();
             }
           }
-          pendingRuns.add(r.runId);
           report.pending.push({
             uploadId: r.uploadId,
             runId: r.runId,
@@ -109,13 +122,8 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal } = {}
         }
       }
       for (const r of snapshot.runs) {
-        if (!r.live && r.result && !pendingRuns.has(r.id) && Date.now() - start < limitMs) {
-          const days =
-            ctx.policy.retention[
-              (r.result.provenance?.policy?.privacy ?? r.status?.privacy) === 'client'
-                ? 'clientRunsDays'
-                : 'runsDays'
-            ];
+        if (!r.live && r.status?.state && Date.now() - start < limitMs) {
+          const days = ctx.policy.retention[r.status.privacy === 'client' ? 'clientRunsDays' : 'runsDays'];
           if (Date.now() - Date.parse(r.status?.startedAt ?? '') > days * 86400000) {
             await remove(ctx.root, r.dir);
             report.removed.push(r.id);
@@ -172,14 +180,12 @@ export async function purge(ctx, { run, cache, allClient, cancel = false }) {
     }
   }
   for (const r of snapshot.runs) {
-    if (
-      r.id === run ||
-      (allClient && (r.result?.provenance?.policy?.privacy ?? r.status?.privacy) === 'client')
-    ) {
+    if (r.id === run || (allClient && r.status?.privacy === 'client')) {
       if (r.live) {
         report.skipped.push(r.id);
         continue;
       }
+      await recoverReservations(ctx, r.id);
       await remove(ctx.root, r.dir);
       report.removed.push(r.id);
     }
@@ -204,4 +210,13 @@ export async function purge(ctx, { run, cache, allClient, cancel = false }) {
     }
   }
   return report;
+}
+
+async function currentStatus(ctx, id) {
+  try {
+    return await readJson(await contained(ctx.root, await runDir(ctx, id), 'status.json'), true, 128 * 1024);
+  } catch {
+    // Unreadable leases are protected. Missing leases get a journal-age safety margin instead.
+    return undefined;
+  }
 }

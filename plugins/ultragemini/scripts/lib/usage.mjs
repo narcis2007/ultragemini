@@ -36,6 +36,10 @@ function finish(values, raw) {
 export function zeroUsage() {
   return finish({ inputTokens: 0, outputTokens: 0, thinkingTokens: 0, toolTokens: 0 }, {});
 }
+/** Usage cannot be established for a delivered attempt without counters. */
+export function unknownUsage() {
+  return finish({ inputTokens: null, outputTokens: null, thinkingTokens: null, toolTokens: null }, {});
+}
 /** Sum attempts; an unknown contributing counter keeps the total unknown. */
 export function sumUsage(values) {
   const out = zeroUsage();

@@ -31,6 +31,7 @@ export async function setup(t) {
     ...process.env,
     ULTRAGEMINI_HOME: storage,
     ULTRAGEMINI_TEST_MODE: '1',
+    ULTRAGEMINI_TEST_NOW: '2026-10-15T12:00:00Z',
     ULTRAGEMINI_BACKEND: 'echo',
     ULTRAGEMINI_API_KEY: 'ultragemini-test-key',
     ULTRAGEMINI_API_BASE_URL: '',
@@ -51,7 +52,7 @@ export async function setup(t) {
     await fs.writeFile(f, JSON.stringify(r));
     return f;
   };
-  const ctx = await project(home(env), policy);
+  const ctx = await project(home(env), policy, env);
   return {
     dir,
     storage,

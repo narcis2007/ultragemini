@@ -17,6 +17,7 @@ import { normalizeTranscript } from './transcript.mjs';
 import { requireThat, strict } from './errors.mjs';
 import { readText } from './files.mjs';
 import { hashSource } from './source.mjs';
+import { accountingDate } from './clock.mjs';
 
 const fold = (text) =>
   normalizeTranscript(text)
@@ -177,7 +178,7 @@ export async function smoke({ projectRoot = process.cwd(), env = process.env, me
       const f = await facts(r, {
         testMode: env.ULTRAGEMINI_TEST_MODE === '1' && env.ULTRAGEMINI_PREP === 'passthrough',
       });
-      plannedUsd += plan(r, f, new Date().toISOString()).estimatedCostUsd.high;
+      plannedUsd += plan(r, f, accountingDate(env)).estimatedCostUsd.high;
     }
     requireThat(plannedUsd <= 1, 'smoke planned total exceeds $1.00', 'budget', 3);
     let sequence = 0;

@@ -4,7 +4,7 @@ import { child } from './doctor.mjs';
 import { probe } from './probe.mjs';
 import { sourceSnapshot, assertSource } from './source.mjs';
 import { prepTools, freeSpace } from './prep.mjs';
-import { contained, directory, remove } from './paths.mjs';
+import { contained, directory, remove, localPath } from './paths.mjs';
 import { claim, monitor, newRunId } from './store.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { diagnostic } from './output.mjs';
@@ -31,6 +31,7 @@ export function frameTimes(value, durationSec) {
 
 /** Accurate-seek one source frame; square-pixel PNGs have a bounded long side of 1280 pixels. */
 export async function grabFrame(source, time, output, { signal, filter = '' } = {}) {
+  localPath(source);
   const filters = [
     "scale='trunc(iw*sar/2)*2':'trunc(ih/2)*2'",
     'setsar=1',
@@ -172,6 +173,8 @@ export async function createContactSheet(ctx, dir, files, times, tools, signal, 
 
 /** Persist an offline frame run so frames share normal run retention, leases and targeted deletion. */
 export async function frames(ctx, { media, at, sheet: makeSheet, projectRoot }) {
+  localPath(media);
+  localPath(projectRoot);
   requireThat(typeof media === 'string' && media.length > 0, 'frames requires --media FILE', 'usage', 2);
   const source = path.resolve(projectRoot, media);
   const snapshot = await sourceSnapshot(source);

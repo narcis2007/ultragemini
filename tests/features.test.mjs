@@ -328,7 +328,7 @@ test('inventory concurrent batches publish partial results, coverage failures, m
   assert.equal(response.exitCode, 0, JSON.stringify(value));
   assert.equal(value.state, 'partial');
   assert.equal(value.ok, true);
-  assert.equal(value.result.clips.length, 9);
+  assert.equal(value.result.clips.length, 9, JSON.stringify(value.failures));
   assert.deepEqual(
     value.result.clips.map((clip) => clip.clip_id),
     [...media.slice(0, 8), media[16]].map((media) => media.id),
@@ -408,7 +408,7 @@ test('inventory concurrent admission respects the parent budget independently fo
   hold.release();
   const response = await pending;
   assert.equal(response.value.state, 'partial', JSON.stringify(response.value));
-  assert.equal(response.value.failures[0].kind, 'budget');
+  assert.equal(response.value.failures[0].kind, 'budget', JSON.stringify(response.value.failures));
   const ledger = await readLedger(s.ctx);
   assert.equal(ledger.filter((event) => event.type === 'reserve').length, 1);
   assert.equal(ledger.filter((event) => event.type === 'settle').length, 1);

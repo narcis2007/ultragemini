@@ -1,4 +1,5 @@
 import { UGError } from './errors.mjs';
+import { accountingDate } from './clock.mjs';
 export const PRICE_TABLE_DATE = '2026-10-15';
 export const PRICES = {
   'gemini-3.5-flash-lite': [{ from: '2026-10-15', input: 0.3, output: 2.5 }],
@@ -17,7 +18,7 @@ export const PRICES = {
   'gemini-3.5-transcribe': [{ from: '2026-10-15', input: 2, output: 12 }],
 };
 /** Select prices effective on the request's UTC date. */
-export function price(model, date = new Date().toISOString()) {
+export function price(model, date = accountingDate()) {
   const day = date.slice(0, 10),
     p = [...(Object.hasOwn(PRICES, model) ? PRICES[model] : [])]
       .reverse()

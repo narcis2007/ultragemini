@@ -68,6 +68,7 @@ export async function fakeGemini(options = {}) {
     redirects: 0,
     deletes: [],
     interactions: new Map(),
+    interactionSequence: 0,
     uploadStarts: 0,
     activeGenerations: 0,
     maxGenerations: 0,
@@ -361,6 +362,7 @@ export async function fakeGemini(options = {}) {
       }
       if (url.pathname.startsWith('/v1beta/interactions')) {
         if (!['GET', 'POST'].includes(req.method)) throw new Error('method');
+        const ordinal = req.method === 'POST' ? ++state.interactionSequence : null;
         await pause(
           req.method === 'POST'
             ? (options.interactionPostDelayMs ?? 0)
@@ -390,13 +392,19 @@ export async function fakeGemini(options = {}) {
             throw new Error('transcription mode');
           }
         }
-        const id = 'fake-interaction';
-        if (req.method === 'GET' && state.interactions.has(id) && !protocol('FAKE_INTERACTION_HANG')) {
+        if (req.method === 'GET') {
+          const id = url.pathname.slice('/v1beta/interactions/'.length);
+          if (!state.interactions.has(id) || protocol('FAKE_INTERACTION_POLL_404')) {
+            return error(404, 'interaction not found', 'NOT_FOUND');
+          }
+          const polls = state.requests.filter((r) => r.path === url.pathname && r.method === 'GET').length;
+          if (protocol('FAKE_INTERACTION_POLL_503') && polls <= (options.pollFailures ?? 2)) {
+            return error(503, 'poll unavailable', 'UNAVAILABLE', [], { 'retry-after': '0' });
+          }
+          if (protocol('FAKE_INTERACTION_HANG')) return send(200, { id, status: 'queued' });
           return send(200, state.interactions.get(id));
         }
-        const ordinal = state.requests.filter(
-          (request) => request.path === '/v1beta/interactions' && request.method === 'POST',
-        ).length;
+        const id = `fake-interaction-${ordinal}`;
         let transcript =
           typeof options.transcript === 'function'
             ? options.transcript({ body, ordinal })
@@ -452,7 +460,8 @@ export async function fakeGemini(options = {}) {
           usage: interactionUsage,
         };
         state.interactions.set(id, result);
-        if (protocol('FAKE_INTERACTION_PENDING') && req.method === 'POST') {
+        if (['FAKE_INTERACTION_PENDING', 'FAKE_INTERACTION_POLL_503', 'FAKE_INTERACTION_POLL_404']
+          .some(protocol)) {
           return send(200, { id, status: 'in_progress' });
         }
         if (protocol('FAKE_INTERACTION_HANG')) return send(200, { id, status: 'queued' });

@@ -85,9 +85,10 @@ export function restClient(
     3,
   );
   const pinned = (value) => {
-    let url;
+    let url, pathname;
     try {
       url = new URL(value);
+      pathname = decodeURIComponent(url.pathname);
     } catch {
       throw new UGError('provider_output', 'invalid provider URI');
     }
@@ -97,7 +98,7 @@ export function restClient(
         !url.password &&
         !url.hash &&
         ![...url.searchParams.keys()].some((name) => name.toLowerCase() === 'key') &&
-        ![url.href, ...url.searchParams.values()].some((value) => value.includes(key)),
+        ![url.href, pathname, ...url.searchParams.values()].some((value) => value.includes(key)),
       'provider URI has an unexpected origin',
       'provider_output',
       1,
@@ -154,7 +155,7 @@ export function restClient(
           requestHeaders['content-type'] = 'application/json';
         }
         sent?.();
-        const response = await fetchImpl(url, {
+        const response = await fetchImpl(pinned(String(url)), {
           method,
           headers: requestHeaders,
           body: payload,

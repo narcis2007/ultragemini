@@ -7,6 +7,7 @@ import { validateSchema } from './schema.mjs';
 import { validateBindings } from './timebind.mjs';
 import { MODELS, defaults } from './models.mjs';
 import { loadPreset, resolvePreset } from './presets.mjs';
+import { localPath } from './paths.mjs';
 
 const fields = [
   'kind',
@@ -34,6 +35,28 @@ const fields = [
   'meta',
 ];
 const normalize = (text) => text.normalize('NFC').replace(/\r\n?/g, '\n');
+/** Screen structure and every operator path without touching the filesystem. */
+export function requestStructure(raw, cwd = process.cwd()) {
+  strict(raw, fields, 'request');
+  choice(raw.kind, ['watch', 'inventory', 'critique', 'transcribe'], 'kind');
+  const privacy = raw.privacy ?? 'client';
+  choice(privacy, ['client', 'non-client'], 'privacy');
+  localPath(raw.projectRoot ?? cwd);
+  if (raw.projectRoot !== undefined) {
+    requireThat(path.isAbsolute(raw.projectRoot), 'projectRoot must be absolute');
+  }
+  for (const name of ['taskFile', 'schemaFile', 'rubricFile']) {
+    if (raw[name] !== undefined) {
+      localPath(raw[name]);
+    }
+  }
+  requireThat(Array.isArray(raw.media), 'media must be an array');
+  for (const media of raw.media) {
+    strict(media, ['path', 'id', 'role', 'startSec', 'endSec'], 'media');
+    localPath(media.path);
+  }
+  return { privacy };
+}
 /** Enforce the source-size limit using read-only filesystem facts. */
 export function validateSourceStats(st) {
   requireThat(st.isFile() && st.size <= 8 * 1024 ** 3, 'media must be regular and at most 8 GiB');
@@ -50,6 +73,7 @@ export async function validateRequest(raw, options = {}) {
   }
 }
 async function resolveRequest(raw, { cwd = process.cwd() } = {}) {
+  requestStructure(raw, cwd);
   strict(raw, fields, 'request');
   choice(raw.kind, ['watch', 'inventory', 'critique', 'transcribe'], 'kind');
   if (raw.projectRoot !== undefined) {
@@ -256,6 +280,7 @@ async function resolveRequest(raw, { cwd = process.cwd() } = {}) {
 }
 /** Read and parse a bounded request file. */
 export async function readRequest(file) {
+  localPath(file);
   try {
     return JSON.parse(await readText(file, 524288));
   } catch {

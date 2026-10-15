@@ -26,6 +26,7 @@ export function validateBindings(bindings, ids) {
   for (const b of bindings) {
     strict(b, ['path', 'kind', 'media'], 'binding');
     const p = segments(b.path);
+    requireThat(!p.some((s) => /^\d+$/.test(s)), 'use wildcards, not numeric array indexes in bindings');
     choice(b.kind, ['point', 'rangeStart', 'rangeEnd', 'duration'], 'binding kind');
     requireThat(
       !paths.some((q) => q.length === p.length && q.every((s, i) => s === p[i] || s === '*' || p[i] === '*')),
@@ -38,6 +39,7 @@ export function validateBindings(bindings, ids) {
       requireThat(ids.includes(b.media.fixed), 'unknown binding media id');
     } else {
       const q = segments(b.media.pointer);
+      requireThat(!q.some((s) => /^\d+$/.test(s)), 'use wildcards, not numeric array indexes in bindings');
       const last = p.lastIndexOf('*');
       requireThat(
         q.lastIndexOf('*') <= last &&
@@ -171,13 +173,16 @@ export function mapTimes(
         fail('time outside requested window');
       }
       const clamped = Math.max(lo, Math.min(hi, v));
-      if (v !== clamped) {
-        warnings.push({ code: 'time_clamped', detail: b.path });
-      }
-      const result = clamped + (mapped || b.kind === 'duration' ? 0 : m.windowStartSec);
+      let result = clamped + (mapped || b.kind === 'duration' ? 0 : m.windowStartSec);
       if (b.kind !== 'duration' && (result < m.windowStartSec - tol || result > m.windowEndSec + tol)) {
         fail('mapped time outside source window');
       }
+      const sourceBounded =
+        b.kind === 'duration' ? result : Math.max(m.windowStartSec, Math.min(m.windowEndSec, result));
+      if (v !== clamped || sourceBounded !== result) {
+        warnings.push({ code: 'time_clamped', detail: b.path });
+      }
+      result = sourceBounded;
       get(out, trail.slice(0, -1))[trail.at(-1)] = result;
       if (b.kind === 'rangeStart' || b.kind === 'rangeEnd') {
         const rkey = JSON.stringify(trail.slice(0, -1)),

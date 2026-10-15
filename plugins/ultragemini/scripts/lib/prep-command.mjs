@@ -85,6 +85,7 @@ export async function prepCommand({ request: file, projectRoot }) {
     ...record.status,
     phase: 'cleanup',
     state: value.state,
+    retainedPreparation: value.provenance?.retainedPreparation ?? false,
   });
   return { value, exitCode: failure?.exitCode ?? (failure ? 1 : 0), runDir: record.dir, write: ctx.write };
 }

@@ -1,18 +1,21 @@
 import fs from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import { randomBytes } from 'node:crypto';
 import { contained, directory, identifier } from './paths.mjs';
 import { atomic, readJson } from './files.mjs';
 import { UGError } from './errors.mjs';
+import { readLedger } from './ledger.mjs';
+import { records } from './journal.mjs';
 
 /** Open a policy-selected project namespace. */
-export async function project(root, policy) {
+export async function project(root, policy, env = process.env) {
   const dir = await directory(root, 'projects', policy.projectId);
   for (const name of ['runs', 'cache', 'journal']) {
     await directory(root, dir, name);
   }
-  return { root, dir, policy, write: (file, value) => atomic(root, file, value) };
+  return { root, dir, policy, env, write: (file, value) => atomic(root, file, value) };
 }
 /** Resolve a validated run identifier under its project. */
 export async function runDir(ctx, id) {
@@ -34,6 +37,12 @@ export function newRunId() {
 /** Claim without overwriting any existing run state. */
 export async function claim(ctx, id, request) {
   const dir = await runDir(ctx, id);
+  if (
+    (await readLedger(ctx)).some((event) => event.runId === id) ||
+    (await records(ctx)).some((record) => record.runId === id)
+  ) {
+    throw new UGError('run_id_conflict', 'run id has historical accounting or uploads', 2);
+  }
   try {
     await fs.mkdir(dir, { mode: 0o700 });
   } catch (e) {
@@ -139,7 +148,35 @@ export function monitor(ctx, run, controller) {
 /** Read records only through generated, contained paths. */
 export async function runRecord(ctx, id, name = 'status.json') {
   const dir = await runDir(ctx, id);
-  const value = await readJson(await contained(ctx.root, dir, name), true);
+  const file = await contained(ctx.root, dir, name);
+  if (name === 'result.json') {
+    const st = await fs.stat(file).catch((error) => {
+      if (error.code !== 'ENOENT') {
+        throw error;
+      }
+    });
+    if (st?.isFile() && st.size >= 7999) {
+      const status = await readJson(await contained(ctx.root, dir, 'status.json'), false, 128 * 1024);
+      let chars = 0;
+      for await (const chunk of createReadStream(file, { encoding: 'utf8' })) {
+        chars += chunk.length;
+      }
+      const ok = ['done', 'partial'].includes(status.state);
+      return {
+        dir,
+        value: {
+          ultragemini: 1,
+          runId: id,
+          kind: status.kind,
+          ok,
+          state: status.state,
+          paged: { file, chars },
+          ...(!ok ? { detailFile: file } : {}),
+        },
+      };
+    }
+  }
+  const value = await readJson(file, true, 128 * 1024);
   if (!value) {
     throw new UGError('unknown_run', 'run record not found', 2);
   }

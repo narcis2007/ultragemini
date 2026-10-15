@@ -1,8 +1,10 @@
 import fs from 'node:fs/promises';
+import path from 'node:path';
 import { contained, identifier } from './paths.mjs';
 import { lock, readText } from './files.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { clean } from './output.mjs';
+import { accountingDate } from './clock.mjs';
 
 const types = ['reserve', 'settle', 'release', 'uncertain', 'cache_hit'];
 const group = (e) => `${e.runId}:${e.batch}:${e.attempt}`;
@@ -36,7 +38,10 @@ function validateEvent(e) {
   }
 }
 /** Read the append-only journal; malformed accounting is never treated as zero spend. */
-export async function readLedger(ctx) {
+export async function readLedger(ctx, lockOptions) {
+  return lock(ctx.root, path.join(ctx.dir, 'ledger.lock'), () => readUnlocked(ctx), lockOptions);
+}
+async function readUnlocked(ctx) {
   const file = await contained(ctx.root, ctx.dir, 'ledger.jsonl');
   let text;
   try {
@@ -70,7 +75,13 @@ export function totals(events, { day, runId, since } = {}) {
   const out = { reservedUsd: 0, settledUsd: 0, uncertainUsd: 0, totalUsd: 0 };
   for (const r of groups.values()) {
     const e = r.settle ?? r.uncertain ?? r.release ?? r.reserve;
-    if (!e || (runId && e.runId !== runId) || (day && e.ts.slice(0, 10) !== day) || (since && e.ts < since)) {
+    const admitted = r.reserve?.ts ?? e?.ts;
+    if (
+      !e ||
+      (runId && e.runId !== runId) ||
+      (day && admitted.slice(0, 10) !== day) ||
+      (since && admitted < since)
+    ) {
       continue;
     }
     if (e.type === 'settle') {
@@ -95,58 +106,78 @@ async function append(ctx, event) {
   }
 }
 /** Atomically admit or resolve an attempt; duplicate outcomes are idempotent. */
-export async function ledgerEvent(ctx, raw, { perRun = Infinity, perDay = Infinity } = {}) {
+export async function ledgerEvent(
+  ctx,
+  raw,
+  { perRun = Infinity, perDay = Infinity, lockOptions, beforeAppend } = {},
+) {
   requireThat(types.includes(raw.type) && Number.isFinite(raw.usd) && raw.usd >= 0, 'invalid ledger event');
-  return lock(ctx.root, await contained(ctx.root, ctx.dir, 'ledger.lock'), async () => {
-    const events = await readLedger(ctx),
-      event = {
-        eventId: `${raw.runId}:${raw.batch ?? 0}:${raw.attempt ?? 0}:${raw.type}`,
-        ts: new Date().toISOString(),
-        runId: raw.runId,
-        batch: raw.batch ?? 0,
-        attempt: raw.attempt ?? 0,
-        type: raw.type,
-        model: raw.model,
-        privacy: raw.privacy,
-        usd: raw.usd,
-      };
-    if (raw.usage) {
-      event.usage = Object.fromEntries(
-        ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens'].map((k) => [k, raw.usage[k] ?? null]),
-      );
-    }
-    validateEvent(event);
-    const existing = events.find((e) => e.eventId === event.eventId);
-    if (existing) {
-      return existing;
-    }
-    const related = events.filter((e) => group(e) === group(event));
-    if (event.type === 'reserve') {
-      requireThat(!related.length, 'attempt already exists');
-      if (
-        totals(events, { runId: raw.runId }).totalUsd + raw.usd > perRun + 1e-12 ||
-        totals(events, { day: event.ts.slice(0, 10) }).totalUsd + raw.usd > perDay + 1e-12
-      ) {
-        throw new UGError('budget', 'reservation exceeds run or UTC daily budget', 3);
+  return lock(
+    ctx.root,
+    path.join(ctx.dir, 'ledger.lock'),
+    async () => {
+      const events = await readUnlocked(ctx),
+        event = {
+          eventId: `${raw.runId}:${raw.batch ?? 0}:${raw.attempt ?? 0}:${raw.type}`,
+          ts: accountingDate(ctx.env),
+          runId: raw.runId,
+          batch: raw.batch ?? 0,
+          attempt: raw.attempt ?? 0,
+          type: raw.type,
+          model: raw.model,
+          privacy: raw.privacy,
+          usd: raw.usd,
+        };
+      if (raw.usage) {
+        event.usage = Object.fromEntries(
+          ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens'].map((k) => [
+            k,
+            raw.usage[k] ?? null,
+          ]),
+        );
       }
-    } else if (event.type !== 'cache_hit') {
-      requireThat(
-        related.some((e) => e.type === 'reserve'),
-        'missing reservation',
-      );
-      const outcome = related.find((e) => ['settle', 'release', 'uncertain'].includes(e.type));
-      if (outcome) {
-        return outcome;
+      validateEvent(event);
+      const existing = events.find((e) => e.eventId === event.eventId);
+      if (existing) {
+        return existing;
       }
-    }
-    await append(ctx, event);
-    return event;
-  });
+      const related = events.filter((e) => group(e) === group(event));
+      if (event.type === 'reserve') {
+        requireThat(!related.length, 'attempt already exists');
+        if (
+          totals(events, { runId: raw.runId }).totalUsd + raw.usd > perRun + 1e-12 ||
+          totals(events, { day: event.ts.slice(0, 10) }).totalUsd + raw.usd > perDay + 1e-12
+        ) {
+          throw new UGError('budget', 'reservation exceeds run or UTC daily budget', 3);
+        }
+      } else if (event.type !== 'cache_hit') {
+        requireThat(
+          related.some((e) => e.type === 'reserve'),
+          'missing reservation',
+        );
+        const outcome = related.find((e) => ['settle', 'release', 'uncertain'].includes(e.type));
+        if (outcome) {
+          return outcome;
+        }
+      }
+      await beforeAppend?.(event);
+      await append(ctx, event);
+      return event;
+    },
+    lockOptions,
+  );
 }
 /** Resolve orphaned reservations as uncertain, exactly once. */
 export async function recoverReservations(ctx, runId) {
   const events = await readLedger(ctx);
-  for (const e of events.filter((e) => e.runId === runId && e.type === 'reserve')) {
+  for (const e of openReservations(events).filter((e) => e.runId === runId)) {
     await ledgerEvent(ctx, { ...e, type: 'uncertain' });
   }
+}
+/** Return only reservations without a terminal outcome, retaining batch and attempt identities. */
+export function openReservations(events) {
+  const resolved = new Set(
+    events.filter((e) => ['settle', 'release', 'uncertain'].includes(e.type)).map(group),
+  );
+  return events.filter((e) => e.type === 'reserve' && !resolved.has(group(e)));
 }

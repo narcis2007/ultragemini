@@ -2,7 +2,7 @@
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run } from './lib/runner.mjs';
-import { home } from './lib/paths.mjs';
+import { home, localPath } from './lib/paths.mjs';
 import { atomic } from './lib/files.mjs';
 import { loadPolicy, initPolicy, keyId } from './lib/policy.mjs';
 import { project, runRecord, cancelRun } from './lib/store.mjs';
@@ -110,7 +110,13 @@ export function parse(argv) {
     );
   }
   if (options['project-root']) {
+    localPath(options['project-root']);
     requireThat(path.isAbsolute(options['project-root']), 'project root must be absolute', 'usage', 2);
+  }
+  for (const key of ['media', 'request']) {
+    if (options[key]) {
+      localPath(options[key]);
+    }
   }
   if (options.since) {
     requireThat(

@@ -382,8 +382,10 @@ test('gc skips live leases and closes unmatched expired intents by expiry', asyn
   assert.equal((await s.command(['gc'])).code, 0);
   assert.equal(s.fake.state.files.size, 1);
   await s.ctx.write(path.join(record.dir, 'result.json'), { ok: true, state: 'done' });
+  await s.ctx.write(path.join(record.dir, 'status.json'), { ...record.status, state: 'done' });
   const expired = await intent(s.ctx, { runId: 'expired-intent1', keyId: kid });
   expired.createdAt = '2000-01-01T00:00:00Z';
+  expired.updatedAt = '2000-01-01T00:00:00Z';
   await s.ctx.write(path.join(s.ctx.dir, 'journal', expired.uploadId + '.json'), expired);
   assert.equal((await s.command(['gc'])).code, 0);
   assert.equal(s.fake.state.files.size, 0);
@@ -426,6 +428,9 @@ test('ambiguous finalize starts afresh; gc matches orphan display names with pag
   assert.ok((await records(s.ctx)).some((r) => r.state === 'abandoned_reconcile'));
   assert.equal(s.fake.state.files.size, 1);
   const foreign = await intent(s.ctx, { runId: 'foreign-run1', keyId: '0123456789abcdef' });
+  await s.ctx.write(path.join(s.ctx.dir, 'journal', foreign.uploadId + '.json'), {
+    ...foreign, updatedAt: '2000-01-01T00:00:00Z',
+  });
   const gc = await s.command(['gc']);
   assert.equal(gc.code, 0, gc.stdout);
   assert.equal(s.fake.state.files.size, 0);
@@ -521,8 +526,12 @@ test('hard killed owner is abandoned; gc resolves reservations and remote files'
   });
   await eventually(() => s.fake.state.requests.some((r) => r.path.endsWith(':generateContent')));
   const closed = once(child, 'close');
-  child.kill();
+  child.kill('SIGKILL');
   await closed;
+  assert.equal(await readJson(path.join(s.ctx.dir, 'runs', runId, 'result.json'), true), null);
+  const before = await readLedger(s.ctx);
+  assert.deepEqual(before.filter((e) => e.runId === runId).map((e) => e.type), ['reserve']);
+  assert.equal(s.fake.state.files.size, 1);
   const statusFile = path.join(s.ctx.dir, 'runs', runId, 'status.json');
   const status = await readJson(statusFile);
   status.lease.heartbeatAt = '2000-01-01T00:00:00Z';

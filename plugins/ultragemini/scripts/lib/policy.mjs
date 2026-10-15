@@ -3,7 +3,7 @@ import path from 'node:path';
 import { createHash, randomBytes } from 'node:crypto';
 import { strict, string, number, choice, requireThat, UGError } from './errors.mjs';
 import { readJson, atomic, lock } from './files.mjs';
-import { directory, contained } from './paths.mjs';
+import { directory, contained, localPath } from './paths.mjs';
 import { addSecrets } from './output.mjs';
 
 /** Safe initial policy; authorization must be supplied by the operator. */
@@ -67,6 +67,7 @@ export function validatePolicy(p) {
 }
 /** Load only the configured credential and register it for redaction. */
 export async function loadPolicy(projectRoot, env = process.env) {
+  localPath(projectRoot);
   try {
     const p = await readJson(path.join(projectRoot, '.ultragemini', 'policy.json'), false, 16384);
     if (p?.provider?.keyEnv && typeof p.provider.keyEnv === 'string') {
@@ -89,6 +90,7 @@ export function privacyGate(p, privacy) {
 }
 /** Create the template without overwriting an existing operator policy. */
 export async function initPolicy(projectRoot) {
+  localPath(projectRoot);
   const dir = path.join(projectRoot, '.ultragemini');
   await fs.mkdir(dir, { recursive: true, mode: 0o700 });
   const file = path.join(dir, 'policy.json'),
