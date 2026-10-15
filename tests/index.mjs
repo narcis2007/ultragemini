@@ -8,3 +8,4 @@ import './pipeline.test.mjs';
 import './media-core.test.mjs';
 import './rest.test.mjs';
 import './contract.test.mjs';
+import './features.test.mjs';

@@ -27,9 +27,9 @@ export function canonical(value) {
 export function cacheIdentity(r, projectId, origin, timeMap) {
   return {
     runnerVersion: '0.1.0',
-    presetVersion: r.preset ? 'm1-placeholder-v1' : null,
+    presetVersion: r.presetVersion ?? null,
     schemaSubsetVersion: 1,
-    postprocessingVersion: 1,
+    postprocessingVersion: r.kind === 'transcribe' ? 2 : 1,
     origin,
     projectId,
     privacy: r.privacy,

@@ -1,6 +1,8 @@
 import { MODELS } from './models.mjs';
 import { reservation } from './budget.mjs';
 import { requireThat } from './errors.mjs';
+import { inputEstimate } from './estimate.mjs';
+import { makeBatches } from './batch.mjs';
 
 /** Compute bounded deadlines, workload limits and conservative token/cost estimates. */
 export function plan(request, facts, date) {
@@ -15,31 +17,21 @@ export function plan(request, facts, date) {
   if (request.kind === 'inventory') {
     requireThat(
       Object.values(facts).every((f) => f.windowSec <= 600),
-      'inventory item exceeds 10 minutes; use windows',
+      'inventory item exceeds 10 minutes; pass startSec and endSec windows',
       'too_long',
       2,
     );
   }
-  const tokens = Math.ceil(
-    seconds *
-      ((request.kind === 'transcribe' ? 0 : request.mediaResolution === 'high' ? 300 : 100) *
-        (request.fps ?? 1) +
-        32) +
-      (Buffer.byteLength(request.task) +
-        Buffer.byteLength(JSON.stringify(request.schema ?? {})) +
-        Buffer.byteLength(request.rubric ?? '')) /
-        3,
-  );
+  const groups = request.kind === 'inventory' ? makeBatches(request, facts) : [request.media];
+  const estimates = groups.map((media) => inputEstimate({ ...request, media }, facts));
+  const tokens = estimates.reduce((sum, count) => sum + count, 0);
   requireThat(
-    tokens + (request.maxOutputTokens ?? 0) <= 0.8 * MODELS[request.model].context,
+    estimates.every((count) => count + (request.maxOutputTokens ?? 0) <= 0.8 * MODELS[request.model].context),
     'input exceeds model context capacity',
     'too_large',
     2,
   );
-  const batches =
-    request.kind === 'inventory'
-      ? Math.max(1, Math.ceil(request.media.length / 8), Math.ceil(minutes / 6))
-      : 1;
+  const batches = groups.length;
   const base = { watch: 120, critique: 180, inventory: 120 * batches, transcribe: 90 }[request.kind],
     prep =
       10 +
@@ -56,7 +48,17 @@ export function plan(request, facts, date) {
   if (deadlineSec < computed) {
     warnings.push({ code: 'deadline_tight', detail: 'requested timeout is below computed deadline' });
   }
-  const high = reservation(request, tokens, minutes, date);
+  const high = groups.reduce(
+    (sum, media, index) =>
+      sum +
+      reservation(
+        request,
+        estimates[index],
+        media.reduce((n, item) => n + facts[item.id].windowSec, 0) / 60,
+        date,
+      ),
+    0,
+  );
   return {
     deadlineSec,
     cleanupSec: 60,

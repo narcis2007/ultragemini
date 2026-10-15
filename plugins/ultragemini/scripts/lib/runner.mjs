@@ -6,50 +6,43 @@ import { home, identifier } from './paths.mjs';
 import { backend, facts } from './backend.mjs';
 import { plan } from './planning.mjs';
 import { gc } from './maintenance.mjs';
-import { cacheIdentity, cacheKey, cacheWrite } from './cache.mjs';
-import { cachedOrEncode } from './cache-pipeline.mjs';
-import { validateValue } from './schema.mjs';
-import { providerSchema, mapTimes } from './timebind.mjs';
-import { budget, reservation } from './budget.mjs';
-import { ledgerEvent } from './ledger.mjs';
-import { sumUsage, zeroUsage } from './usage.mjs';
+import { budget } from './budget.mjs';
 import { envelope } from './envelope.mjs';
-import { diagnostic } from './output.mjs';
+import { diagnostic, addSecrets } from './output.mjs';
 import { UGError } from './errors.mjs';
-import { assertPreparedSources } from './prep.mjs';
-import { restClient, wait } from './rest.mjs';
-import { failedResponse } from './attempt.mjs';
+import { restClient } from './rest.mjs';
+import { execute } from './execute.mjs';
+import { inventory } from './batch.mjs';
 
-/** Execute one bounded run through identification, cache, preparation and a replaceable backend. */
+/** Execute one parent run with one lease, deadline and whole-run budget, optionally across inventory batches. */
 export async function run(options) {
+  const env = options.env ?? process.env;
   const started = Date.now(),
     date = new Date(started).toISOString(),
-    root = home();
+    root = home(env);
   if (options.runId) {
     identifier(options.runId);
   }
-  const raw = await readRequest(options.request),
-    projectRoot = raw?.projectRoot ?? process.cwd();
+  const raw = await readRequest(options.request);
   let policy, policyError;
-  // Load credentials for redaction before interpreting any content-bearing request errors.
   try {
-    policy = await loadPolicy(projectRoot);
-  } catch (e) {
-    policyError = e;
+    policy = await loadPolicy(raw?.projectRoot ?? process.cwd());
+    addSecrets(env[policy.provider.keyEnv]);
+  } catch (error) {
+    policyError = error;
   }
   const r = await validateRequest(raw);
   if (policyError) {
     throw policyError;
   }
   privacyGate(policy, r.privacy);
-  const origin = providerOrigin(policy),
-    impl = backend();
-  if (r.needsPreset && impl.name !== 'echo') {
-    throw new UGError('not_implemented', 'presets and transcription postprocessing arrive in milestone 4');
-  }
+  const origin = providerOrigin(policy, env),
+    impl = backend(env);
+  const sourceFacts = async (signal) =>
+    facts(r, { signal, testMode: impl.name === 'echo' || impl.synthetic });
   if (options.planOnly) {
-    const sourceFacts = await facts(r, { testMode: impl.name === 'echo' || impl.synthetic });
-    const p = plan(r, sourceFacts, date);
+    const f = await sourceFacts();
+    const p = plan(r, f, date);
     delete p.inputTokens;
     delete p.minutes;
     return {
@@ -61,7 +54,7 @@ export async function run(options) {
         ...p,
         media: r.media.map((m) => ({
           id: m.id,
-          durationSec: sourceFacts[m.id].durationSec,
+          durationSec: f[m.id].durationSec,
           windowStartSec: m.startSec,
           windowEndSec: m.endSec,
         })),
@@ -71,7 +64,7 @@ export async function run(options) {
     };
   }
   const ctx = await project(root, policy),
-    kid = await keyId(root, process.env[policy.provider.keyEnv]);
+    kid = await keyId(root, env[policy.provider.keyEnv]);
   const gcStarted = Date.now();
   await gc(ctx, kid, { limitMs: 5000 });
   const gcRemaining = Math.max(0, 5000 - (Date.now() - gcStarted));
@@ -79,236 +72,123 @@ export async function run(options) {
     record = await claim(ctx, runId, r);
   diagnostic(`runId: ${runId}`);
   const controller = new AbortController(),
-    watch = monitor(ctx, record, controller),
-    account = budget(ctx, r, runId, date);
+    watch = monitor(ctx, record, controller);
+  const account = budget(ctx, r, runId, date),
+    keys = new Set();
   let timer = setTimeout(
     () => controller.abort(new UGError('timeout', 'run deadline exceeded')),
     Math.max(1, (r.timeoutSec ?? 1800) * 1000 - (Date.now() - started)),
   );
-  let p,
-    timeMap = {},
-    warnings = [],
-    result,
-    error,
-    cache = { hit: false },
-    cachedUsage = null,
-    modelVersion,
-    attempts = 0,
-    usage = zeroUsage(),
-    cleanup;
-  const phase = async (name) => {
-    controller.signal.throwIfAborted();
-    await watch.update({ phase: name, budget: await account.snapshot() });
+  const phase = async (name, change = true, allowAborted = false) => {
+    if (!allowAborted) {
+      controller.signal.throwIfAborted();
+    }
+    await watch.update({
+      ...(change && record.status.phase !== name ? { phase: name } : {}),
+      budget: await account.snapshot(),
+    });
   };
+  const protectKey = async (key, add) => {
+    if (add) {
+      keys.add(key);
+    } else {
+      keys.delete(key);
+    }
+    await watch.update({ cacheKeysInUse: [...keys] });
+  };
+  let out = {},
+    error,
+    automaticGc;
   try {
     await ctx.write(path.join(record.dir, 'request.json'), r);
     await phase('prepare');
-    const sourceFacts = await facts(r, {
-      testMode: impl.name === 'echo' || impl.synthetic,
-      signal: controller.signal,
-    });
+    const f = await sourceFacts(controller.signal);
     if (impl.name === 'api') {
-      await ctx.write(path.join(record.dir, 'probe.json'), sourceFacts);
+      await ctx.write(path.join(record.dir, 'probe.json'), f);
     }
-    p = plan(r, sourceFacts, date);
-    warnings.push(...p.warnings);
-    const remaining = p.deadlineSec * 1000 - (Date.now() - started);
-    if (remaining <= 0) {
+    const planning = plan(r, f, date),
+      deadline = started + planning.deadlineSec * 1000;
+    if (deadline <= Date.now()) {
       throw new UGError('timeout', 'run deadline exceeded');
     }
     clearTimeout(timer);
-    timer = setTimeout(() => controller.abort(new UGError('timeout', 'run deadline exceeded')), remaining);
-    const identified = await (impl.identify ?? impl.prepare)(
-      r,
+    timer = setTimeout(
+      () => controller.abort(new UGError('timeout', 'run deadline exceeded')),
+      deadline - Date.now(),
+    );
+    const beforeNetwork = async () => {
+      automaticGc ??= gc(ctx, kid, {
+        limitMs: gcRemaining,
+        signal: controller.signal,
+        client: restClient(policy, { env, deadline: Math.min(deadline, Date.now() + gcRemaining) }),
+      });
+      await automaticGc;
+    };
+    const common = {
+      request: r,
       ctx,
       runId,
-      kid,
-      controller.signal,
-      sourceFacts,
-    );
-    timeMap = identified.timeMap;
-    const key = cacheKey(cacheIdentity(r, policy.projectId, origin + ':' + impl.name, timeMap));
-    await watch.update({ cacheKeysInUse: [key] });
-    const validate = (analysis, entry) => {
-      validateValue(analysis, r.schema);
-      return mapTimes(analysis, r.timeBindings, entry?.timeMap ?? timeMap, { mapped: true, kind: r.kind })
-        .analysis;
+      keyId: kid,
+      signal: controller.signal,
+      sourceFacts: f,
+      planning,
+      deadline,
+      date,
+      phase,
+      protectKey,
+      origin,
+      env,
+      beforeNetwork,
     };
-    const { hit, prepared } = await cachedOrEncode(ctx, r, key, validate, async () => {
-      return impl.encode ? impl.encode(r, ctx, runId, kid, controller.signal, identified) : identified;
-    });
-    if (hit) {
-      timeMap = hit.timeMap ?? timeMap;
-      result = validate(hit.analysis);
-      modelVersion = hit.modelVersion;
-      cachedUsage = hit.usage;
-      cache = {
-        hit: true,
-        sourceRunId: hit.sourceRunId,
-        ageSec: (Date.now() - Date.parse(hit.createdAt)) / 1000,
-      };
-      await ledgerEvent(ctx, { runId, type: 'cache_hit', model: r.model, privacy: r.privacy, usd: 0 });
-    } else {
-      timeMap = prepared.timeMap;
-      warnings.push(...(prepared.warnings ?? []));
-      // No provider operation, including orphan reconciliation or countTokens, precedes this read-only fit.
-      await account.fit(p.estimatedCostUsd.high);
-      let reserveUsd = p.estimatedCostUsd.high;
-      if (impl.name === 'api') {
-        const deadline = started + p.deadlineSec * 1000;
-        await gc(ctx, kid, {
-          limitMs: gcRemaining,
-          signal: controller.signal,
-          client: restClient(policy, { deadline: Math.min(deadline, Date.now() + gcRemaining) }),
-        });
-        const counted = await impl.count(
-          r,
-          ctx,
-          runId,
-          kid,
-          controller.signal,
-          prepared,
-          deadline,
-          warnings,
-          p.inputTokens,
-          phase,
-          () => account.fit(p.estimatedCostUsd.high),
-        );
-        reserveUsd = reservation(r, counted, p.minutes, date);
-      }
-      if (impl.name === 'echo') {
-        await phase('count');
-        await phase('upload');
-        await impl.upload?.(r, ctx, runId, kid);
-        await phase('process');
-      }
-      const usages = [];
-      for (let attempt = 1; attempt <= 4; attempt++) {
-        await phase('generate');
-        const reserved = reserveUsd;
-        await account.reserve(attempt, reserved);
-        attempts = attempt;
-        let sent = false,
-          response,
-          resolved = false;
-        try {
-          await watch.update({ budget: await account.snapshot() });
-          if (prepared.artifacts) {
-            await assertPreparedSources(prepared.artifacts);
-          }
-          response = await impl.generate(r, {
-            signal: controller.signal,
-            attempt,
-            sent: () => {
-              sent = true;
-            },
-          });
-          usages.push(response.usage);
-          usage = sumUsage(usages);
-          modelVersion = response.modelVersion;
-          const cost = account.cost(response.usage);
-          await account.outcome(
-            attempt,
-            cost === null ? 'uncertain' : 'settle',
-            cost === null ? reserved : cost,
-            response.usage,
-          );
-          resolved = true;
-          if (response.error) {
-            throw response.error;
-          }
-          await phase('postprocess');
-          validateValue(response.analysis, providerSchema(r.schema, r.timeBindings));
-          const mapped = mapTimes(response.analysis, r.timeBindings, timeMap, { kind: r.kind });
-          result = mapped.analysis;
-          warnings.push(...mapped.warnings);
-          validateValue(result, r.schema);
-          if (r.cache !== 'off') {
-            await cacheWrite(ctx, key, { request: r, runId, analysis: result, usage, modelVersion, timeMap });
-          }
-          break;
-        } catch (e) {
-          const rawResponse = response?.raw ?? e.raw;
-          const certainlyNoBill = e.certainNoBill;
-          if (controller.signal.aborted) {
-            e = controller.signal.reason;
-          }
-          if (!resolved) {
-            await account.outcome(
-              attempt,
-              sent && !certainlyNoBill ? 'uncertain' : 'release',
-              sent && !certainlyNoBill ? reserved : 0,
-            );
-          }
-          try {
-            await failedResponse(ctx, record.dir, r.privacy, attempt, rawResponse);
-          } catch {
-            warnings.push({ code: 'diagnostics_failed', detail: 'failed response could not be retained' });
-          }
-          if (!e.retryable || attempt >= 4 || (e.maxRetries && attempt > e.maxRetries)) {
-            throw e;
-          }
-          await phase('backoff');
-          const delay =
-            impl.name === 'echo' && r.meta.echoBackoffMs !== undefined
-              ? r.meta.echoBackoffMs
-              : (e.retryAfterMs ?? Math.min(30000, 1000 * 2 ** (attempt - 1)) * (0.8 + Math.random() * 0.4));
-          await wait(
-            Math.min(delay, Math.max(1, started + p.deadlineSec * 1000 - Date.now())),
-            controller.signal,
-          );
-        }
-      }
-    }
-    if (!r.timeBindings.length) {
-      warnings.push({ code: 'times_not_mapped', detail: 'no bindings; times are unchanged' });
-    }
-  } catch (e) {
-    error = controller.signal.aborted ? controller.signal.reason : e;
+    out =
+      r.kind === 'inventory'
+        ? await inventory({ ...common, progress: (batches) => watch.update({ batches }) })
+        : await execute({ ...common, account });
+    error = out.error;
+  } catch (failure) {
+    error = failure;
   } finally {
     clearTimeout(timer);
     try {
-      await watch.update({ phase: 'cleanup', budget: await account.snapshot() });
-    } catch (failure) {
-      error ??= failure;
-    }
-    const fresh = new AbortController(),
-      cleanupTimer = setTimeout(
-        () => fresh.abort(new UGError('timeout', 'cleanup deadline exceeded')),
-        60000,
-      );
-    try {
-      cleanup = await impl.cleanup(r, ctx, runId, fresh.signal);
-    } catch (e) {
-      warnings.push({ code: 'cleanup_failed', detail: e.message });
+      await phase('cleanup', true, true);
     } finally {
-      clearTimeout(cleanupTimer);
       await watch.stop();
     }
   }
-  if (controller.signal.aborted && !error) {
+  if (controller.signal.aborted) {
     error = controller.signal.reason;
   }
   const value = envelope(r, runId, policy, {
-    result,
-    timeMap,
-    usage,
-    cachedUsage,
-    cost: await account.snapshot(),
-    cache,
-    attempts,
+    ...out,
+    result: out.result,
     started,
-    warnings,
-    modelVersion,
+    cost: await account.snapshot(),
     error,
-    mediaTransports: impl.mediaTransports,
   });
-  if (cleanup) {
-    value.provenance.cleanup = cleanup;
+  if (out.cleanup) {
+    value.provenance.cleanup = out.cleanup;
     for (const media of value.provenance.media) {
-      if (media.transport === 'file' && cleanup.remoteDeleted?.[media.id] !== undefined) {
-        media.remoteDeleted = cleanup.remoteDeleted[media.id];
+      if (media.transport === 'file' && out.cleanup.remoteDeleted?.[media.id] !== undefined) {
+        media.remoteDeleted = out.cleanup.remoteDeleted[media.id];
       }
+    }
+  }
+  if (
+    !error &&
+    !r.timeBindings.length &&
+    !value.warnings.some((warning) => warning.code === 'times_not_mapped')
+  ) {
+    value.warnings.push({ code: 'times_not_mapped', detail: 'no bindings; times are unchanged' });
+  }
+  if (r.kind === 'inventory' && out.failures) {
+    Object.assign(value, {
+      failures: out.failures,
+      missing: out.missing,
+      succeeded: out.succeeded,
+      failed: out.failed,
+    });
+    if (!error && out.partial) {
+      value.state = 'partial';
     }
   }
   if (error?.details) {

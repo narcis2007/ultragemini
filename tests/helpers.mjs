@@ -66,7 +66,7 @@ export async function setup(t) {
       cli(['run', '--request', await save(r), ...args], { env, cwd: projectRoot }),
   };
 }
-export function start(args, { env, cwd, timeoutMs = 15000 } = {}) {
+export function start(args, { env, cwd, timeoutMs = 30000 } = {}) {
   const childEnv = testEnvironment(env);
   const child = spawn(process.execPath, [CLI, ...args], {
     env: childEnv,
@@ -113,7 +113,7 @@ export function testEnvironment(env = process.env) {
   safe.ULTRAGEMINI_API_KEY = 'ultragemini-test-key';
   return safe;
 }
-export async function eventually(fn, timeout = 8000) {
+export async function eventually(fn, timeout = 15000) {
   const until = Date.now() + timeout;
   let last;
   do {

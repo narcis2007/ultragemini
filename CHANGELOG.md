@@ -2,10 +2,16 @@
 
 ## 0.1.0 (unreleased)
 
+- Packaged watch-basic, cuts, inventory and critique presets, with explicit time
+  bindings, editorial findings and a replaceable Reels critique rubric.
+- End-to-end transcription with preserved evidence, Romanian normalization,
+  explicit glossary aliases, measured silence and the three transcription outcomes.
+- Two-worker inventory batches with individual budgets, resumable result caches,
+  manifests and partial outcomes. Shared fake/live smoke routine and Node 18 test script.
+- Timing tests now observe request, phase and heartbeat state instead of generation sleeps.
 - REST backend: bounded pinned-origin HTTP, custom-schema generateContent,
   countTokens, resumable Files uploads, processing polls, journal reconciliation,
-  fresh-controller cleanup, retries and per-attempt accounting. Interactions
-  transcription is available at module level; runner postprocessing follows later.
+  fresh-controller cleanup, retries and per-attempt accounting.
 - Cache lookup now precedes encoding; `prep` retains local debugging proxies.
 - Catalog doctor, strict standalone loopback fake, sanitized reference contracts,
   cancellation and hard-kill recovery tests, and test-only media passthrough.
@@ -26,5 +32,5 @@
 - Specification decisions: policies reject `defaultPrivacy` per Appendix A;
   omitted request privacy remains `client`.
   Use Appendix A's lowercase generated IDs, project-level `LATEST`, stricter
-  kind contracts and time tolerances. Presets are placeholders only in test mode;
-  inventory batching and transcription content processing remain milestone 4.
+  kind contracts and time tolerances. Nested preset time bindings associate ranges
+  with their containing clip; original transcription words retain proxy-local times.

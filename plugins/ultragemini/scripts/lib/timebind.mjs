@@ -40,7 +40,9 @@ export function validateBindings(bindings, ids) {
       const q = segments(b.media.pointer);
       const last = p.lastIndexOf('*');
       requireThat(
-        q.lastIndexOf('*') === last && p.slice(0, last + 1).every((s, i) => s === q[i]),
+        q.lastIndexOf('*') <= last &&
+          (q.lastIndexOf('*') >= 0 || last === -1) &&
+          q.slice(0, q.lastIndexOf('*') + 1).every((s, i) => s === p[i]),
         'pointer must share wildcard prefix',
       );
     }

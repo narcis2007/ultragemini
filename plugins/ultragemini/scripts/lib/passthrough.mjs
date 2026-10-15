@@ -51,10 +51,20 @@ export async function encodePassthrough(request, ctx, runId, identified, signal)
     signal.throwIfAborted();
     const source = identified.sources[index];
     await assertSource(media.path, source.snapshot);
-    const file = await contained(ctx.root, mediaDir, `proxy-${index}.mp4`);
+    const file = await contained(
+      ctx.root,
+      mediaDir,
+      `proxy-${index}.${request.kind === 'transcribe' ? 'flac' : 'mp4'}`,
+    );
     await fs.copyFile(media.path, file, fs.constants.COPYFILE_EXCL);
     await fs.chmod(file, 0o600);
-    artifacts.push({ id: media.id, file, bytes: media.size, mimeType: 'video/mp4', ...source });
+    artifacts.push({
+      id: media.id,
+      file,
+      bytes: media.size,
+      mimeType: request.kind === 'transcribe' ? 'audio/flac' : 'video/mp4',
+      ...source,
+    });
   }
   const prepared = { timeMap: identified.timeMap, artifacts, warnings: [] };
   await ctx.write(path.join(dir, 'time-map.json'), prepared.timeMap);

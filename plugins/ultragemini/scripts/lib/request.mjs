@@ -6,6 +6,7 @@ import { readText } from './files.mjs';
 import { validateSchema } from './schema.mjs';
 import { validateBindings } from './timebind.mjs';
 import { MODELS, defaults } from './models.mjs';
+import { loadPreset, resolvePreset } from './presets.mjs';
 
 const fields = [
   'kind',
@@ -48,10 +49,7 @@ export async function validateRequest(raw, options = {}) {
     throw new UGError('invalid_request', 'request references an unreadable file or invalid path', 2);
   }
 }
-async function resolveRequest(
-  raw,
-  { cwd = process.cwd(), testMode = process.env.ULTRAGEMINI_TEST_MODE === '1' } = {},
-) {
+async function resolveRequest(raw, { cwd = process.cwd() } = {}) {
   strict(raw, fields, 'request');
   choice(raw.kind, ['watch', 'inventory', 'critique', 'transcribe'], 'kind');
   if (raw.projectRoot !== undefined) {
@@ -138,7 +136,8 @@ async function resolveRequest(
   if (kind === 'watch' && !preset) {
     requireThat(task.trim() && schema !== undefined, 'watch needs preset or task and schema');
   }
-  const d = defaults(kind, preset, raw.model);
+  const packaged = preset ? await loadPreset(preset) : null;
+  const d = packaged && !raw.model ? packaged.defaults : defaults(kind, preset, raw.model);
   requireThat(
     Object.hasOwn(MODELS, d.model) && MODELS[d.model].kinds.includes(kind),
     'unsupported model or kind',
@@ -189,6 +188,14 @@ async function resolveRequest(
       strict(pair, ['from', 'to'], 'alias');
       string(pair.from, 64, 'from', true);
       string(pair.to, 64, 'to', true);
+      requireThat(pair.from.trim().split(/\s+/u).length <= 4, 'glossary from must contain 1-4 words');
+      requireThat(
+        pair.from
+          .trim()
+          .split(/\s+/u)
+          .every((word) => /[\p{L}\p{N}]/u.test(word)),
+        'glossary aliases must contain words',
+      );
     }
   }
   if (raw.rubricFile !== undefined) {
@@ -234,19 +241,16 @@ async function resolveRequest(
     });
   }
   validateBindings(r.timeBindings, [...ids]);
-  if (preset || kind === 'transcribe') {
-    r.needsPreset = true;
-    if (testMode) {
-      r.schema = { type: 'object' };
-      r.task = `TEST PLACEHOLDER ${preset ?? kind}\n${task}`;
-      if (kind === 'transcribe') {
-        r.timeBindings = ['start_s', 'end_s'].map((name, i) => ({
-          path: '/words/*/' + name,
-          kind: i ? 'rangeEnd' : 'rangeStart',
-          media: { fixed: r.media[0].id },
-        }));
-      }
-    }
+  if (kind === 'transcribe') {
+    r.timeBindings = ['words', 'silences', 'corrections'].flatMap((field) =>
+      ['start_s', 'end_s'].map((name, i) => ({
+        path: `/${field}/*/${name}`,
+        kind: i ? 'rangeEnd' : 'rangeStart',
+        media: { fixed: r.media[0].id },
+      })),
+    );
+  } else if (preset) {
+    await resolvePreset(r, packaged);
   }
   return r;
 }

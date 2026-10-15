@@ -7,7 +7,9 @@
   "scripts": {
     "test": "node --test tests/",
     "test:media": "node --test media-tests/",
-    "check": "node tools/check.mjs"
+    "check": "node tools/check.mjs",
+    "smoke": "node tools/smoke.mjs",
+    "test:node18": "npx -y node@18 --test tests/"
   },
   "license": "Apache-2.0"
 }

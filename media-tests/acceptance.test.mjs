@@ -19,6 +19,7 @@ import { mapTimes } from '../plugins/ultragemini/scripts/lib/timebind.mjs';
 import { readJson } from '../plugins/ultragemini/scripts/lib/files.mjs';
 import { child } from '../plugins/ultragemini/scripts/lib/doctor.mjs';
 import { fakeGemini } from '../tests/fixtures/fake-gemini.mjs';
+import { run } from '../plugins/ultragemini/scripts/lib/runner.mjs';
 
 test('media acceptance: real recipes, timeline invariants and original-source frames', async (t) => {
   const s = await setup(t);
@@ -312,6 +313,118 @@ test('media acceptance: real recipes, timeline invariants and original-source fr
       }
     }
   });
+
+  await t.test('inventory partial batches resume without re-encoding finished clips', async () => {
+    const fake = await fakeGemini({ failMediaIds: ['m8'] });
+    t.after(() => fake.close());
+    const env = {
+      ...s.env,
+      ULTRAGEMINI_BACKEND: 'api',
+      ULTRAGEMINI_API_BASE_URL: fake.url,
+      ULTRAGEMINI_TEST_POLL_MS: '10',
+    };
+    const request = {
+      projectRoot: s.projectRoot,
+      kind: 'inventory',
+      privacy: 'non-client',
+      media: Array.from({ length: 9 }, (_, index) => ({
+        id: `m${index}`,
+        path: files.cfr,
+        role: 'video',
+        startSec: 0,
+        endSec: 1,
+      })),
+    };
+    const file = await s.save(request);
+    const first = await run({ request: file, env });
+    assert.equal(first.value.state, 'partial', JSON.stringify(first.value.error));
+    assert.equal(first.value.result.clips.length, 8);
+    for (let index = 1; index <= 2; index++) {
+      await assert.rejects(() => fs.access(path.join(first.runDir, `batch-00${index}`, 'media')));
+    }
+    const second = await run({ request: file, env });
+    assert.equal(second.value.state, 'partial');
+    assert.deepEqual(
+      second.value.provenance.cache.batches.map((entry) => entry.hit),
+      [true, false],
+    );
+    await assert.rejects(() => fs.access(path.join(second.runDir, 'batch-001', 'prepared.json')));
+    await assert.rejects(() => fs.access(path.join(second.runDir, 'batch-001', 'invariant-m0.json')));
+    await fs.access(path.join(second.runDir, 'batch-002', 'invariant-m8.json'));
+  });
+
+  await t.test(
+    'transcription uses measured tone evidence and flags hallucinated speech in measured silence',
+    async () => {
+      const fake = await fakeGemini({
+        transcript: { text: 'tone', words: [{ text: 'tone', start_s: 0.1, end_s: 0.4 }] },
+      });
+      t.after(() => fake.close());
+      const env = { ...s.env, ULTRAGEMINI_BACKEND: 'api', ULTRAGEMINI_API_BASE_URL: fake.url };
+      const request = {
+        projectRoot: s.projectRoot,
+        kind: 'transcribe',
+        privacy: 'non-client',
+        media: [{ id: 'audio', path: files.audio, role: 'audio' }],
+      };
+      const response = await run({ request: await s.save(request), env });
+      assert.equal(response.value.ok, true, JSON.stringify(response.value.error));
+      assert.equal(response.value.result.outcome, 'words');
+      assert.equal(response.value.result.words[0].inSilence, false);
+      assert.equal(response.value.result.words[0].verification, 'unverified');
+      const measured = await readJson(path.join(response.runDir, 'audio.json'));
+      assert.ok(measured.truePeakDbfs > -50);
+      const quiet = path.join(s.dir, 'measured silence.flac');
+      const generated = await child('ffmpeg', [
+        '-hide_banner',
+        '-v',
+        'error',
+        '-nostdin',
+        '-f',
+        'lavfi',
+        '-i',
+        'anullsrc=r=16000:cl=mono',
+        '-t',
+        '1',
+        '-c:a',
+        'flac',
+        '-threads',
+        '2',
+        quiet,
+      ]);
+      assert.equal(generated.code, 0, generated.stderr);
+      const silence = await run({
+        request: await s.save({ ...request, media: [{ id: 'audio', path: quiet, role: 'audio' }] }),
+        env,
+      });
+      assert.equal(silence.value.result.outcome, 'words');
+      assert.equal(silence.value.result.words[0].inSilence, true);
+      assert.ok(silence.value.warnings.some((warning) => warning.code === 'in_silence'));
+    },
+  );
+
+  await t.test(
+    'real smoke media, cuts transports, silence detection and journal reconciliation against fake',
+    async () => {
+      const fake = await fakeGemini();
+      t.after(() => fake.close());
+      const env = {
+        ...s.env,
+        ULTRAGEMINI_BACKEND: 'api',
+        ULTRAGEMINI_API_BASE_URL: fake.url,
+        ULTRAGEMINI_TEST_POLL_MS: '10',
+      };
+      const result = await cli(['doctor', '--smoke'], { env, cwd: s.projectRoot });
+      assert.equal(result.code, 0, result.stdout);
+      const full = result.json.paged ? await readJson(result.json.paged.file) : result.json;
+      assert.equal(full.cases.length, 5);
+      assert.equal(
+        full.cases.find((item) => item.name === 'silent_transcription').detail.outcome,
+        'no_speech_confirmed',
+      );
+      assert.equal(fake.state.files.size, 0);
+    },
+  );
 
   await t.test('low-resolution recipe is 854 long side and rejects a source changed before use', async () => {
     const p = await prep(files.cfr, { mediaResolution: 'low' });

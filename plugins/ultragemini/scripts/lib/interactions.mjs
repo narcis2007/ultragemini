@@ -4,7 +4,13 @@ import { wait } from './rest.mjs';
 import { UGError, requireThat } from './errors.mjs';
 
 /** Serialize the Interactions transcription contract, which uses snake_case throughout. */
-export function interactionBody({ model = 'gemini-3.5-transcribe', language = 'en', data, uri, mimeType }) {
+export function interactionBody({
+  model = 'gemini-3.5-transcribe',
+  language = 'ro-RO',
+  data,
+  uri,
+  mimeType,
+}) {
   requireThat(Boolean(data) !== Boolean(uri), 'audio requires exactly one transport');
   return {
     model,
@@ -46,8 +52,8 @@ export function parseInteraction(body) {
   return { text: blocks.map((block) => block.text).join(''), words, usage: interactionUsage(body.usage) };
 }
 
-/** Submit and poll a transcription; runner postprocessing remains a separate milestone. */
-export async function transcribe(client, options, signal, interval = 2000) {
+/** Submit and poll a transcription, retaining provider evidence for the runner's local postprocessing. */
+export async function transcribe(client, options, signal, interval = 2000, sent) {
   if (options.uri) {
     client.pinned(options.uri);
   }
@@ -56,6 +62,7 @@ export async function transcribe(client, options, signal, interval = 2000) {
     body: interactionBody(options),
     signal,
     timeoutMs: Infinity,
+    sent,
   });
   while (['queued', 'in_progress'].includes(body.status)) {
     const id = String(body.id).replace(/^interactions\//, '');
@@ -67,5 +74,11 @@ export async function transcribe(client, options, signal, interval = 2000) {
     await wait(Math.min(interval, remaining), signal);
     ({ body } = await client.request('/v1beta/interactions/' + id, { signal, timeoutMs: Infinity }));
   }
-  return parseInteraction(body);
+  try {
+    return { ...parseInteraction(body), modelVersion: body.modelVersion ?? body.model, raw: body };
+  } catch (error) {
+    error.usage = interactionUsage(body.usage);
+    error.raw = body;
+    throw error;
+  }
 }

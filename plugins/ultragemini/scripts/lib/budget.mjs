@@ -10,8 +10,8 @@ export function reservation(request, inputTokens, minutes, date) {
     : estimate(request.model, { inputTokens, outputTokens: request.maxOutputTokens, toolTokens: 0 }, date);
 }
 /** Reserve before sending; settle, release or retain uncertain cost after sending. */
-export function budget(ctx, request, runId, date = new Date().toISOString()) {
-  const base = { runId, model: request.model, privacy: request.privacy, batch: 0 };
+export function budget(ctx, request, runId, date = new Date().toISOString(), batch = 0) {
+  const base = { runId, model: request.model, privacy: request.privacy, batch };
   return {
     async fit(usd) {
       const events = await readLedger(ctx);
@@ -35,6 +35,19 @@ export function budget(ctx, request, runId, date = new Date().toISOString()) {
       ),
     outcome: (attempt, type, usd, usage) => ledgerEvent(ctx, { ...base, attempt, type, usd, usage }),
     snapshot: async () => totals(await readLedger(ctx), { runId }),
-    cost: (usage) => estimate(request.model, usage, date),
+    cost: (usage) =>
+      estimate(
+        request.model,
+        request.kind === 'transcribe'
+          ? {
+              ...usage,
+              outputTokens:
+                usage.outputTokens === null || usage.thinkingTokens === null
+                  ? null
+                  : usage.outputTokens + usage.thinkingTokens,
+            }
+          : usage,
+        date,
+      ),
   };
 }

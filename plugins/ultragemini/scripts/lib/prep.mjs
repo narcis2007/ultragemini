@@ -361,5 +361,25 @@ export async function cleanupPrepared(ctx, runId, signal) {
   signal?.throwIfAborted();
   const dir = await runDir(ctx, runId);
   await remove(ctx.root, await contained(ctx.root, dir, 'media'));
+  if (!ctx.artifactDir) {
+    // Recovery derives scratch paths from our bounded directory names, never from a persisted manifest.
+    const entries = await fs.readdir(dir, { withFileTypes: true }).catch((error) => {
+      if (error.code === 'ENOENT') {
+        return [];
+      }
+      throw error;
+    });
+    for (const entry of entries) {
+      const match = /^batch-(\d{3})$/.exec(entry.name);
+      if (!match || Number(match[1]) < 1 || Number(match[1]) > 200) {
+        continue;
+      }
+      requireThat(!entry.isSymbolicLink(), 'refusing batch scratch symlink', 'path', 2);
+      if (entry.isDirectory()) {
+        signal?.throwIfAborted();
+        await remove(ctx.root, await contained(ctx.root, dir, entry.name, 'media'));
+      }
+    }
+  }
   return { completed: true, freshController: !signal?.aborted };
 }

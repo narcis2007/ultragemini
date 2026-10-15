@@ -16,6 +16,8 @@ test('versions, marketplace, private zero-dependency package and shipped license
   assert.equal(pkg.private, true);
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.scripts.test, 'node --test tests/');
+  assert.equal(pkg.scripts.smoke, 'node tools/smoke.mjs');
+  assert.equal(pkg.scripts['test:node18'], 'npx -y node@18 --test tests/');
   assert.ok(!pkg.dependencies && !pkg.devDependencies);
   assert.match(
     await fs.readFile(path.join(ROOT, 'CHANGELOG.md'), 'utf8'),

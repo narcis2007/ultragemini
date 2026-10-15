@@ -17,6 +17,7 @@ import { prepCommand } from './lib/prep-command.mjs';
 import { catalog } from './lib/catalog.mjs';
 import { restClient } from './lib/rest.mjs';
 import { records } from './lib/journal.mjs';
+import { smoke } from './lib/smoke.mjs';
 
 const help = [
   'run --request FILE [--run-id ID] [--plan-only]',
@@ -141,7 +142,10 @@ export async function main(argv = process.argv.slice(2)) {
         exitCodes: { ok: 0, failed: 1, usage: 2, policyOrPrivacy: 3, environment: 4, cancelled: 5 },
       };
     } else if (o.command === 'doctor' && o.smoke) {
-      throw new UGError('not_implemented', 'this command or option belongs to a later milestone');
+      const r = await smoke({ projectRoot });
+      response = r.value;
+      exitCode = r.exitCode;
+      output = { ...output, ...r };
     } else if (o.command === 'prep') {
       const r = await prepCommand({ request: o.request, projectRoot: o['project-root'] });
       response = r.value;

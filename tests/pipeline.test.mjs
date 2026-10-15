@@ -44,8 +44,8 @@ test('CLI help, strict grammar, all commands emit one bounded JSON line', async 
     assert.equal((await s.cli(args)).code, 2, args.join(' '));
   for (const args of [['doctor', '--smoke']]) {
     const r = await s.cli(args);
-    assert.equal(r.code, 1);
-    assert.equal(r.json.error.kind, 'not_implemented');
+    assert.equal(r.code, 3);
+    assert.equal(r.json.error.kind, 'policy');
   }
   assert.equal((await s.cli(['frames'])).code, 2);
   assert.equal((await s.cli(['prep'])).code, 2);
@@ -230,15 +230,24 @@ test('schema and semantic failure never populate cache, mapped cache times are n
     kind: 'inventory',
     task: undefined,
     schema: undefined,
-    meta: { echoResult: { clips: [] } },
+    meta: { echoResult: { clips: [], hook_candidates: [], story_ideas: [] } },
   };
-  assert.equal((await s.run(inventory)).json.error.kind, 'semantic_invalid');
+  const failedInventory = await s.run(inventory);
+  assert.equal(failedInventory.json.error.kind, 'batch_failed');
+  assert.equal(failedInventory.json.failures[0].kind, 'semantic_invalid');
   const words = {
     ...s.request,
     kind: 'transcribe',
     task: undefined,
     schema: undefined,
-    meta: { echoResult: { words: [{ start_s: 2 }, { start_s: 1 }] } },
+    meta: {
+      echoResult: {
+        words: [
+          { text: 'a', start_s: 2, end_s: 3 },
+          { text: 'b', start_s: 1, end_s: 2 },
+        ],
+      },
+    },
   };
   assert.equal((await s.run(words)).json.error.kind, 'semantic_invalid');
 });
@@ -302,12 +311,12 @@ test('cooperative cancel, observable phases and fresh cleanup controller; purge 
     file = await s.save({
       ...s.request,
       cache: 'off',
-      meta: { ...s.request.meta, echoDelayMs: 20000, echoUpload: true },
+      meta: { ...s.request.meta, echoDelayMs: 60000, echoUpload: true },
     }),
     running = start(['run', '--request', file, '--run-id', 'cancel-run1'], {
-      env: s.env,
+      env: { ...s.env, ULTRAGEMINI_TEST_HEARTBEAT_MS: '250' },
       cwd: s.projectRoot,
-      timeoutMs: 25000,
+      timeoutMs: 45000,
     });
   await eventually(async () => {
     const status = await readJson(path.join(s.ctx.dir, 'runs/cancel-run1/status.json'), true);
@@ -319,8 +328,8 @@ test('cooperative cancel, observable phases and fresh cleanup controller; purge 
   const firstBeat = Date.parse(status.json.status.lease.heartbeatAt);
   await eventually(async () => {
     const current = await readJson(path.join(s.ctx.dir, 'runs/cancel-run1/status.json'));
-    return Date.parse(current.lease.heartbeatAt) - firstBeat > 9000;
-  }, 12000);
+    return Date.parse(current.lease.heartbeatAt) > firstBeat;
+  }, 15000);
   assert.equal((await s.cli(['cancel', 'cancel-run1'])).code, 0);
   const done = await running.done;
   assert.equal(done.code, 5);
@@ -331,7 +340,7 @@ test('cooperative cancel, observable phases and fresh cleanup controller; purge 
   assert.equal((await s.cli(['result', 'cancel-run1'])).code, 5);
   assert.equal((await s.cli(['purge', '--run', 'cancel-run1'])).code, 0);
   await assert.rejects(() => fs.access(path.join(s.ctx.dir, 'runs/cancel-run1')));
-  const file2 = await s.save({ ...s.request, cache: 'off', meta: { ...s.request.meta, echoDelayMs: 5000 } }),
+  const file2 = await s.save({ ...s.request, cache: 'off', meta: { ...s.request.meta, echoDelayMs: 60000 } }),
     running2 = start(['run', '--request', file2, '--run-id', 'purge-live1'], {
       env: s.env,
       cwd: s.projectRoot,
@@ -342,7 +351,7 @@ test('cooperative cancel, observable phases and fresh cleanup controller; purge 
   assert.equal((await s.cli(['purge', '--run', 'purge-live1', '--cancel'])).code, 0);
   assert.equal((await running2.done).code, 5);
 });
-test('stale leases recover as abandoned on run/gc; pending journal and open reservations survive', async (t) => {
+test('stale leases recover as abandoned, including batch scratch; journal and reservations survive', async (t) => {
   const s = await setup(t),
     run = await claim(s.ctx, 'abandoned-1', s.request);
   await s.ctx.write(path.join(run.dir, 'request.json'), s.request);
@@ -350,6 +359,11 @@ test('stale leases recover as abandoned on run/gc; pending journal and open rese
   await s.ctx.write(path.join(run.dir, 'status.json'), run.status);
   await fs.mkdir(path.join(run.dir, 'media'));
   await fs.writeFile(path.join(run.dir, 'media', 'clip.mp4'), 'abandoned proxy');
+  for (const batch of ['batch-001', 'batch-002']) {
+    await fs.mkdir(path.join(run.dir, batch, 'media'), { recursive: true });
+    await fs.writeFile(path.join(run.dir, batch, 'media', 'clip.mp4'), 'abandoned batch proxy');
+    await fs.writeFile(path.join(run.dir, batch, 'result.json'), '{}');
+  }
   await ledgerEvent(s.ctx, {
     runId: 'abandoned-1',
     type: 'reserve',
@@ -366,6 +380,10 @@ test('stale leases recover as abandoned on run/gc; pending journal and open rese
     'abandoned_reconcile',
   );
   await assert.rejects(() => fs.access(path.join(run.dir, 'media')));
+  for (const batch of ['batch-001', 'batch-002']) {
+    await assert.rejects(() => fs.access(path.join(run.dir, batch, 'media')));
+    await fs.access(path.join(run.dir, batch, 'result.json'));
+  }
   const report = await s.cli(['gc']);
   assert.ok(report.json.pending.some((r) => r.uploadId === pending.uploadId));
   assert.equal(

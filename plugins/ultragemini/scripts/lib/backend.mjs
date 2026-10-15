@@ -7,6 +7,7 @@ import { generateUsage, interactionUsage } from './usage.mjs';
 import { intent, records, transition } from './journal.mjs';
 import { mediaFacts } from './probe.mjs';
 import { apiBackend } from './api-backend.mjs';
+import { measureAudio } from './audio.mjs';
 
 /** Select a fresh API backend or the strictly gated test-only echo implementation. */
 export function backend(env = process.env) {
@@ -112,7 +113,20 @@ const echo = {
         'invalid echo time map',
       );
     }
-    return { timeMap, sourceFacts };
+    return {
+      timeMap,
+      sourceFacts,
+      ...(request.kind === 'transcribe'
+        ? {
+            audio: await measureAudio(
+              undefined,
+              timeMap[request.media[0].id].proxyDurationSec,
+              signal,
+              request.meta.echoAudio ?? {},
+            ),
+          }
+        : {}),
+    };
   },
   async generate(request, { signal, attempt, sent }) {
     const m = request.meta;

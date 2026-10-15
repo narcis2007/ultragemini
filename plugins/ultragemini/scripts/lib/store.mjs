@@ -16,7 +16,8 @@ export async function project(root, policy) {
 }
 /** Resolve a validated run identifier under its project. */
 export async function runDir(ctx, id) {
-  return contained(ctx.root, ctx.dir, 'runs', identifier(id));
+  identifier(id);
+  return ctx.artifactDir ? contained(ctx.root, ctx.artifactDir) : contained(ctx.root, ctx.dir, 'runs', id);
 }
 /** Generate an all-lowercase discoverable id. */
 export function newRunId() {
@@ -99,11 +100,16 @@ export function monitor(ctx, run, controller) {
     });
     return queue;
   };
-  const beat = setInterval(() => {
-    if (!stopped) {
-      update({}).catch((e) => controller.abort(e));
-    }
-  }, 10000);
+  const beat = setInterval(
+    () => {
+      if (!stopped) {
+        update({}).catch((e) => controller.abort(e));
+      }
+    },
+    process.env.ULTRAGEMINI_TEST_MODE === '1'
+      ? Number(process.env.ULTRAGEMINI_TEST_HEARTBEAT_MS ?? 10000)
+      : 10000,
+  );
   const cancel = setInterval(() => {
     fs.lstat(path.join(run.dir, 'cancel'))
       .then(() => controller.abort(new UGError('cancelled', 'run cancelled', 5)))

@@ -87,7 +87,8 @@ function escapeFilter(value) {
   return value.replaceAll('\\', '/').replaceAll(':', '\\:').replaceAll("'", "'\\''");
 }
 
-async function labelFont() {
+/** Find an installed font for explicit, portable FFmpeg drawtext arguments. */
+export async function labelFont() {
   // No configured user string reaches the filter. An explicit font also works without Fontconfig on Windows.
   const candidates =
     process.platform === 'win32'

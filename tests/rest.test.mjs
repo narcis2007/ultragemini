@@ -46,6 +46,13 @@ function outcomes(events) {
     );
   }
 }
+function gate() {
+  let release;
+  const promise = new Promise((resolve) => {
+    release = resolve;
+  });
+  return { promise, release };
+}
 
 for (const transport of ['auto', 'files']) {
   test(`real API ${transport}: accounting, cleanup, cache skips injected encoder, redaction`, async (t) => {
@@ -206,7 +213,7 @@ test('automatic Files transport uses checked 8 MiB chunks; failed processing and
 });
 
 test('HTTP timeout keeps reservation uncertain and cleanup uses an independent deadline', async (t) => {
-  const s = await fixture(t, {}, { ULTRAGEMINI_TRANSPORT: 'files', ULTRAGEMINI_TEST_HTTP_MS: '150' });
+  const s = await fixture(t, {}, { ULTRAGEMINI_TRANSPORT: 'files', ULTRAGEMINI_TEST_HTTP_MS: '2000' });
   const result = await s.run({ ...s.request, task: 'FAKE_HANG' });
   assert.equal(result.json.error.kind, 'timeout', result.stdout);
   assert.equal(result.json.state, 'timeout');
@@ -215,35 +222,80 @@ test('HTTP timeout keeps reservation uncertain and cleanup uses an independent d
 });
 
 test('generation and countTokens can outlast control timeouts within the run deadline', async (t) => {
+  const count = gate(),
+    generate = gate(),
+    control = gate();
+  t.after(() => {
+    count.release();
+    generate.release();
+    control.release();
+  });
   const s = await fixture(
     t,
-    { generateDelayMs: 350, countDelayMs: 350, controlDelayMs: 350 },
-    { ULTRAGEMINI_TEST_CONTROL_HTTP_MS: '100' },
+    {
+      beforeRequest: async ({ url }) => {
+        if (url.pathname.endsWith(':countTokens')) await count.promise;
+        if (url.pathname.endsWith(':generateContent')) await generate.promise;
+        if (url.pathname === '/v1beta/models') await control.promise;
+      },
+    },
+    { ULTRAGEMINI_TEST_CONTROL_HTTP_MS: '750' },
   );
-  const result = await s.run();
+  const running = s.run();
+  await eventually(() => s.fake.state.requests.some((r) => r.path.endsWith(':countTokens')));
+  const client = restClient(s.policy, { env: s.env, deadline: Date.now() + 15000 });
+  await assert.rejects(() => client.request('/v1beta/models'), { kind: 'timeout' });
+  count.release();
+  await eventually(() => s.fake.state.requests.some((r) => r.path.endsWith(':generateContent')));
+  await assert.rejects(() => client.request('/v1beta/models'), { kind: 'timeout' });
+  generate.release();
+  const result = await running;
   assert.equal(result.code, 0, result.stdout);
   assert.equal(
     result.json.warnings.some((warning) => warning.code === 'count_estimated'),
     false,
   );
   assert.equal((await readLedger(s.ctx)).at(-1).type, 'settle');
-  const client = restClient(s.policy, { env: s.env, deadline: Date.now() + 3000 });
-  await assert.rejects(() => client.request('/v1beta/models'), { kind: 'timeout' });
 });
 
 test('Interactions POST and poll GET outlast control timeouts but respect the run deadline', async (t) => {
+  let post = gate();
+  const poll = gate(),
+    control = gate();
+  t.after(() => {
+    post.release();
+    poll.release();
+    control.release();
+  });
   const s = await fixture(
     t,
-    { directive: 'FAKE_INTERACTION_PENDING', interactionPostDelayMs: 350, interactionGetDelayMs: 350 },
-    { ULTRAGEMINI_TEST_CONTROL_HTTP_MS: '100' },
+    {
+      directive: 'FAKE_INTERACTION_PENDING',
+      beforeRequest: async ({ url, req }) => {
+        if (url.pathname === '/v1beta/interactions' && req.method === 'POST') await post.promise;
+        if (url.pathname.startsWith('/v1beta/interactions/')) await poll.promise;
+        if (url.pathname === '/v1beta/models') await control.promise;
+      },
+    },
+    { ULTRAGEMINI_TEST_CONTROL_HTTP_MS: '750' },
   );
-  const client = restClient(s.policy, { env: s.env, deadline: Date.now() + 3000 });
-  const result = await transcribe(client, { data: 'YQ==', mimeType: 'audio/flac' }, undefined, 10);
+  const client = restClient(s.policy, { env: s.env, deadline: Date.now() + 15000 });
+  const running = transcribe(client, { data: 'YQ==', mimeType: 'audio/flac' }, undefined, 10);
+  await eventually(() => s.fake.state.requests.some((r) => r.path === '/v1beta/interactions'));
+  await assert.rejects(() => client.request('/v1beta/models'), { kind: 'timeout' });
+  post.release();
+  await eventually(() => s.fake.state.requests.some((r) => r.path.startsWith('/v1beta/interactions/')));
+  await assert.rejects(() => client.request('/v1beta/models'), { kind: 'timeout' });
+  poll.release();
+  const result = await running;
   assert.equal(result.text, 'Hello world');
-  const limited = restClient(s.policy, { env: s.env, deadline: Date.now() + 100 });
-  await assert.rejects(() => transcribe(limited, { data: 'YQ==', mimeType: 'audio/flac' }), {
+  post = gate();
+  const limited = restClient(s.policy, { env: s.env, deadline: Date.now() + 1000 });
+  const expired = assert.rejects(() => transcribe(limited, { data: 'YQ==', mimeType: 'audio/flac' }), {
     kind: 'timeout',
   });
+  await eventually(() => s.fake.state.requests.filter((r) => r.path === '/v1beta/interactions').length === 2);
+  await expired;
 });
 
 test('upload start accepts an absent status and refuses present non-active status', async (t) => {
@@ -423,12 +475,17 @@ for (const stage of ['upload', 'poll', 'generate', 'backoff']) {
     const directive = stage === 'upload' ? 'FAKE_UPLOAD_HANG' : stage === 'poll' ? 'FAKE_PROCESSING' : '';
     const s = await fixture(t, { directive }, { ULTRAGEMINI_TRANSPORT: 'files' });
     const runId = `cancel-${stage}-run`;
-    const file = await s.save({ ...s.request, task: stage === 'backoff' ? 'FAKE_EMPTY' : 'FAKE_HANG' });
+    const file = await s.save({
+      ...s.request,
+      task: stage === 'backoff' ? 'FAKE_503 FAKE_LONG_BACKOFF' : 'FAKE_HANG',
+    });
     const running = start(['run', '--request', file, '--run-id', runId], { env: s.env, cwd: s.projectRoot });
     await eventually(async () => {
       if (stage === 'upload') return s.fake.state.files.size > 0;
+      if (stage === 'generate') return s.fake.state.requests.some((r) => r.path.endsWith(':generateContent'));
+      if (stage === 'poll') return s.fake.state.requests.some((r) => r.path.startsWith('/v1beta/files/'));
       const status = await readJson(path.join(s.ctx.dir, 'runs', runId, 'status.json'));
-      return status.phase === { poll: 'process', generate: 'generate', backoff: 'backoff' }[stage];
+      return status.phase === 'backoff';
     });
     assert.equal((await s.command(['cancel', runId])).code, 0);
     const result = await running.done;
@@ -454,6 +511,13 @@ test('hard killed owner is abandoned; gc resolves reservations and remote files'
     cwd: s.projectRoot,
     windowsHide: true,
     stdio: 'ignore',
+  });
+  t.after(async () => {
+    if (child.exitCode === null && child.signalCode === null) {
+      const closed = once(child, 'close');
+      child.kill();
+      await closed;
+    }
   });
   await eventually(() => s.fake.state.requests.some((r) => r.path.endsWith(':generateContent')));
   const closed = once(child, 'close');

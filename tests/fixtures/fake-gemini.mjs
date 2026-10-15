@@ -1,6 +1,8 @@
 import http from 'node:http';
 import { pathToFileURL } from 'node:url';
 import { setTimeout as pause } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
+import { presetResult } from './preset-results.mjs';
 
 export const SENTINEL = 'ultragemini-test-key';
 const models = [
@@ -60,12 +62,15 @@ export async function fakeGemini(options = {}) {
   const state = {
     requests: [],
     files: new Map(),
+    mediaBytes: new Map(),
     sessions: new Map(),
     attempts: new Map(),
     redirects: 0,
     deletes: [],
     interactions: new Map(),
     uploadStarts: 0,
+    activeGenerations: 0,
+    maxGenerations: 0,
   };
   let origin;
   const sockets = new Set();
@@ -94,6 +99,9 @@ export async function fakeGemini(options = {}) {
         keyInUrl: req.url.includes(SENTINEL) || url.searchParams.has('key'),
         bytes: bytes.length,
         ...(body?.store !== undefined ? { store: body.store } : {}),
+        ...(body?.generation_config
+          ? { languages: body.generation_config.transcription_config?.language_codes }
+          : {}),
         ...(body?.contents
           ? {
               text: body.contents[0]?.parts
@@ -113,6 +121,23 @@ export async function fakeGemini(options = {}) {
       if (url.searchParams.has('key') || req.url.includes(SENTINEL)) return error(400, 'key in URL');
       if (req.headers['x-goog-api-key'] !== SENTINEL)
         return error(401, 'missing sentinel', 'UNAUTHENTICATED');
+      if (
+        url.pathname.endsWith(':generateContent') ||
+        (url.pathname === '/v1beta/interactions' && req.method === 'POST')
+      ) {
+        state.activeGenerations++;
+        state.maxGenerations = Math.max(state.maxGenerations, state.activeGenerations);
+        let finished = false;
+        const finish = () => {
+          if (!finished) {
+            finished = true;
+            state.activeGenerations--;
+          }
+        };
+        res.once('finish', finish);
+        res.once('close', finish);
+      }
+      await options.beforeRequest?.({ req, url, body, state });
       const checkFile = (uri) => {
         const resource = new URL(uri);
         const name = resource.pathname.replace(/^\/v1beta\//, '');
@@ -143,6 +168,7 @@ export async function fakeGemini(options = {}) {
           size: Number(req.headers['x-goog-upload-header-content-length']),
           displayName: body.file.display_name,
           mimeType: req.headers['x-goog-upload-header-content-type'],
+          chunks: [],
         });
         const target = protocol('FAKE_FOREIGN_SESSION')
           ? 'http://example.invalid/session'
@@ -171,6 +197,7 @@ export async function fakeGemini(options = {}) {
           throw new Error('upload offset or command');
         }
         session.offset += bytes.length;
+        session.chunks.push(bytes);
         if (session.offset > session.size) throw new Error('upload overflow');
         const final = req.headers['x-goog-upload-command'] === 'upload, finalize';
         if (!final)
@@ -190,6 +217,8 @@ export async function fakeGemini(options = {}) {
           state: 'PROCESSING',
         };
         state.files.set(name, file);
+        state.mediaBytes.set(name, Buffer.concat(session.chunks));
+        session.chunks = [];
         if (protocol('FAKE_UPLOAD_HANG')) return;
         const ambiguous = protocol('FAKE_AMBIGUOUS_FINALIZE') && state.uploadStarts === 1;
         const fault = state.uploadStarts === 1 ? options.uploadFault : undefined;
@@ -223,6 +252,7 @@ export async function fakeGemini(options = {}) {
         if (req.method === 'DELETE') {
           if (protocol('FAKE_DELETE_FAILED')) return error(503, 'delete failed', 'UNAVAILABLE');
           state.files.delete(name);
+          state.mediaBytes.delete(name);
           state.deletes.push(name);
           return send(200);
         }
@@ -276,6 +306,11 @@ export async function fakeGemini(options = {}) {
           .filter((p) => p.text)
           .map((p) => p.text)
           .join('\n');
+        const ids = body.contents[0].parts
+          .filter((part) => part.text?.startsWith('Media id: '))
+          .map((part) => part.text.slice('Media id: '.length));
+        if (options.failMediaIds?.some((id) => ids.includes(id)))
+          return error(400, 'fixture batch failure', 'INVALID_ARGUMENT');
         const has = (name) => prompt.includes(name);
         const attempt = (state.attempts.get(prompt) ?? 0) + 1;
         state.attempts.set(prompt, attempt);
@@ -295,7 +330,9 @@ export async function fakeGemini(options = {}) {
             has('FAKE_RETRYINFO') ? {} : { 'retry-after': '0.05' },
           );
         if (has('FAKE_503') && (attempt === 1 || has('FAKE_ALWAYS')))
-          return error(503, 'unavailable', 'UNAVAILABLE', [], { 'retry-after': '0.05' });
+          return error(503, 'unavailable', 'UNAVAILABLE', [], {
+            'retry-after': has('FAKE_LONG_BACKOFF') ? '60' : '0.05',
+          });
         if (has('FAKE_BLOCK_PROMPT'))
           return send(200, { promptFeedback: { blockReason: 'SAFETY' }, usageMetadata: usage });
         const finishReason = has('FAKE_SAFETY')
@@ -305,7 +342,11 @@ export async function fakeGemini(options = {}) {
             : has('FAKE_UNKNOWN_FINISH')
               ? 'SURPRISE'
               : 'STOP';
-        let text = JSON.stringify(options.result ?? { answer: 'yes' });
+        let text = JSON.stringify(
+          typeof options.result === 'function'
+            ? options.result({ body, ids, prompt, attempt })
+            : (options.result ?? presetResult(body, ids, prompt)),
+        );
         if (has('FAKE_BADJSON')) text = '{badjson';
         if (has('FAKE_TIMES_OUT_OF_WINDOW')) text = JSON.stringify({ at: 99999 });
         if (has('FAKE_EMPTY') && (attempt === 1 || has('FAKE_ALWAYS'))) text = '';
@@ -350,6 +391,39 @@ export async function fakeGemini(options = {}) {
           }
         }
         const id = 'fake-interaction';
+        if (req.method === 'GET' && state.interactions.has(id) && !protocol('FAKE_INTERACTION_HANG')) {
+          return send(200, state.interactions.get(id));
+        }
+        const ordinal = state.requests.filter(
+          (request) => request.path === '/v1beta/interactions' && request.method === 'POST',
+        ).length;
+        let transcript =
+          typeof options.transcript === 'function'
+            ? options.transcript({ body, ordinal })
+            : options.transcript;
+        if (transcript === undefined && req.method === 'POST') {
+          const input = body.input[0];
+          const bytes = input.data
+            ? Buffer.from(input.data, 'base64')
+            : state.mediaBytes.get(new URL(input.uri).pathname.replace(/^\/v1beta\//, ''));
+          let silent = bytes?.toString('utf8').startsWith('UG_SILENT');
+          if (bytes?.subarray(0, 4).toString() === 'fLaC' && bytes.length >= 42) {
+            const packed = bytes.readBigUInt64BE(18);
+            const samples = Number(packed & ((1n << 36n) - 1n));
+            const channels = Number((packed >> 41n) & 7n) + 1;
+            const bits = Number((packed >> 36n) & 31n) + 1;
+            const length = samples * channels * Math.ceil(bits / 8);
+            if (length <= 128 * 1024 * 1024) {
+              const hash = createHash('md5'),
+                zeros = Buffer.alloc(1024 * 1024);
+              for (let offset = 0; offset < length; offset += zeros.length) {
+                hash.update(zeros.subarray(0, Math.min(zeros.length, length - offset)));
+              }
+              silent = hash.digest().equals(bytes.subarray(26, 42));
+            }
+          }
+          transcript = silent ? { text: '', words: [] } : undefined;
+        }
         const result = {
           id,
           status: protocol('FAKE_INTERACTION_FAILED') ? 'failed' : 'completed',
@@ -359,17 +433,25 @@ export async function fakeGemini(options = {}) {
               content: [
                 {
                   type: 'text',
-                  text: 'Hello world',
-                  annotations: [
-                    { type: 'word_info', text: 'Hello', start_offset: '0.100s', end_offset: '0.450s' },
-                    { type: 'word_info', text: 'world', start_offset: '0.500s', end_offset: '0.850s' },
-                  ],
+                  text: transcript?.text ?? 'Hello world',
+                  annotations: transcript
+                    ? transcript.words.map((word) => ({
+                        type: 'word_info',
+                        text: word.text,
+                        start_offset: `${word.start_s}s`,
+                        end_offset: `${word.end_s}s`,
+                      }))
+                    : [
+                        { type: 'word_info', text: 'Hello', start_offset: '0.100s', end_offset: '0.450s' },
+                        { type: 'word_info', text: 'world', start_offset: '0.500s', end_offset: '0.850s' },
+                      ],
                 },
               ],
             },
           ],
           usage: interactionUsage,
         };
+        state.interactions.set(id, result);
         if (protocol('FAKE_INTERACTION_PENDING') && req.method === 'POST') {
           return send(200, { id, status: 'in_progress' });
         }

@@ -17,11 +17,12 @@ export function validateFile(client, file, expectedBytes) {
 }
 
 /** Upload with an intent before start, checked chunk offsets, and one fresh attempt after ambiguity. */
-export async function uploadFile(client, ctx, runId, keyId, artifact, signal, admit, sent) {
+export async function uploadFile(client, ctx, runId, keyId, artifact, signal, admit, sent, onIntent) {
   for (let attempt = 0; attempt < 2; attempt++) {
     signal.throwIfAborted();
     await admit?.();
     const record = await intent(ctx, { runId, keyId, bytes: artifact.bytes });
+    onIntent?.(record.uploadId);
     try {
       const start = await client.request('/upload/v1beta/files', {
         method: 'POST',
