@@ -15,7 +15,7 @@ import { child } from './doctor.mjs';
 import { labelFont } from './frames.mjs';
 import { normalizeTranscript } from './transcript.mjs';
 import { requireThat, strict } from './errors.mjs';
-import { readText } from './files.mjs';
+import { readText, parseJson } from './files.mjs';
 import { hashSource } from './source.mjs';
 import { accountingDate } from './clock.mjs';
 import { waitForDeletion } from './upload.mjs';
@@ -153,7 +153,10 @@ export async function smoke({ projectRoot = process.cwd(), env = process.env, me
     let speech, manifest;
     if (env.ULTRAGEMINI_SMOKE_SPEECH_DIR) {
       const speechDir = path.resolve(env.ULTRAGEMINI_SMOKE_SPEECH_DIR);
-      manifest = JSON.parse(await readText(path.join(speechDir, 'manifest.json'), 65536));
+      manifest = parseJson(
+        await readText(path.join(speechDir, 'manifest.json'), 65536),
+        'smoke speech manifest',
+      );
       strict(manifest, ['transcript', 'sha256', 'license', 'source', 'language'], 'smoke speech manifest');
       const file = path.join(speechDir, 'speech.wav');
       requireThat(

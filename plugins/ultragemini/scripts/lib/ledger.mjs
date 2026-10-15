@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { contained, identifier } from './paths.mjs';
-import { lock, readText } from './files.mjs';
+import { lock, readText, parseJson } from './files.mjs';
 import { requireThat, UGError } from './errors.mjs';
 import { clean } from './output.mjs';
 import { accountingDate } from './clock.mjs';
@@ -62,7 +62,7 @@ async function readUnlocked(ctx) {
     .split('\n')
     .filter(Boolean)
     .map((line) => {
-      const event = JSON.parse(line);
+      const event = parseJson(line, 'ledger record');
       validateEvent(event);
       return event;
     });

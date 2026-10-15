@@ -7,9 +7,13 @@ let secretsChanged = false;
 /** Register a secret before reading or persisting user-controlled data. */
 export function addSecrets(...values) {
   for (const value of values.flat()) {
-    if (typeof value === 'string' && value && !secrets.has(value)) {
-      secrets.add(value);
-      secretsChanged = true;
+    if (typeof value === 'string' && value) {
+      for (const form of [value, value.normalize('NFC'), value.normalize('NFD')]) {
+        if (!secrets.has(form)) {
+          secrets.add(form);
+          secretsChanged = true;
+        }
+      }
     }
   }
 }
@@ -27,8 +31,12 @@ export function redact(text) {
   }
   return result.replace(/https?:\/\/[^\s"<>\\]*(?:upload|resumable)[^\s"<>\\]*/gi, '[REDACTED_UPLOAD_URL]');
 }
-/** Format an RFC6901 diagnostic path, redacting each segment before escaping its characters. */
+/** Hide sensitive raw paths; otherwise redact each segment before RFC6901 escaping. */
 export function diagnosticPath(parts) {
+  const raw = parts.length ? '/' + parts.join('/') : '';
+  if (redact(raw) !== raw) {
+    return '[REDACTED_PATH]';
+  }
   return parts.map((part) => '/' + redact(part).replaceAll('~', '~0').replaceAll('/', '~1')).join('');
 }
 /** Redact JSON keys and values without corrupting JSON escapes. */

@@ -13,3 +13,4 @@ import './review.test.mjs';
 import './review-round2.test.mjs';
 import './review-round3.test.mjs';
 import './review-round4.test.mjs';
+import './redaction-hardening.test.mjs';

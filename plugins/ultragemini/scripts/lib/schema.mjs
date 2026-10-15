@@ -136,18 +136,19 @@ export function validateInstance(value) {
 export function validateValue(value, schema) {
   validateInstance(value);
   const errors = [];
-  const visit = (v, s, at) => {
+  const visit = (v, s, trail) => {
+    const report = (message) => errors.push(`${diagnosticPath(trail)}: ${message}`);
     if (
       s.anyOf &&
       !s.anyOf.some((x) => {
         const before = errors.length;
-        visit(v, x, at);
+        visit(v, x, trail);
         const ok = errors.length === before;
         errors.length = before;
         return ok;
       })
     ) {
-      errors.push(`${at}: no anyOf match`);
+      report('no anyOf match');
     }
     if (
       s.type &&
@@ -163,39 +164,39 @@ export function validateValue(value, schema) {
                 ? Number.isFinite(v)
                 : typeof v === s.type)
     ) {
-      errors.push(`${at}: expected ${s.type}`);
+      report(`expected ${s.type}`);
       return;
     }
     if (s.enum && !s.enum.some((x) => same(x, v))) {
-      errors.push(`${at}: enum mismatch`);
+      report('enum mismatch');
     }
     if (object(v)) {
       for (const k of s.required ?? []) {
         if (!Object.hasOwn(v, k)) {
-          errors.push(`${at}: missing ${redact(k)}`);
+          report(`missing ${redact(k)}`);
         }
       }
       for (const [k, child] of Object.entries(v)) {
         if (Object.hasOwn(s.properties ?? {}, k)) {
-          visit(child, s.properties[k], at + diagnosticPath([k]));
+          visit(child, s.properties[k], [...trail, k]);
         } else if (s.additionalProperties === false) {
-          errors.push(`${at}: unexpected property`);
+          report('unexpected property');
         }
       }
     }
     if (Array.isArray(v)) {
       if (v.length < (s.minItems ?? 0) || v.length > (s.maxItems ?? Infinity)) {
-        errors.push(`${at}: array length`);
+        report('array length');
       }
       if (s.items) {
-        v.forEach((x, i) => visit(x, s.items, `${at}/${i}`));
+        v.forEach((x, i) => visit(x, s.items, [...trail, String(i)]));
       }
     }
     if (typeof v === 'number' && (v < (s.minimum ?? -Infinity) || v > (s.maximum ?? Infinity))) {
-      errors.push(`${at}: numeric bounds`);
+      report('numeric bounds');
     }
   };
-  visit(value, schema, '');
+  visit(value, schema, []);
   if (errors.length) {
     throw new UGError('schema_mismatch', errors[0], 1, { details: errors.slice(0, 100) });
   }

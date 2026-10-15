@@ -28,10 +28,18 @@ export async function readText(file, max) {
     await handle.close();
   }
 }
+/** Parse file contents without forwarding escaped or truncated text in engine error messages. */
+export function parseJson(text, name = 'JSON file') {
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new SyntaxError(`${name} is not valid JSON`);
+  }
+}
 /** Read JSON; only a missing optional file becomes null. */
 export async function readJson(file, optional = false, max = 8 * 1024 * 1024) {
   try {
-    return JSON.parse(await readText(file, max));
+    return parseJson(await readText(file, max));
   } catch (e) {
     if (optional && e.code === 'ENOENT') {
       return null;

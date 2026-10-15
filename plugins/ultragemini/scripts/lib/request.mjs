@@ -148,10 +148,11 @@ async function resolveRequest(raw, { cwd = process.cwd() } = {}) {
   );
   let schema = raw.schema;
   if (raw.schemaFile !== undefined) {
+    const text = await file('schemaFile', 65536);
     try {
-      schema = JSON.parse(await file('schemaFile', 65536));
-    } catch (e) {
-      throw new UGError('invalid_request', 'invalid schemaFile: ' + e.message, 2);
+      schema = JSON.parse(text);
+    } catch {
+      throw new UGError('invalid_request', 'schemaFile is not valid JSON', 2);
     }
   }
   if (schema !== undefined) {

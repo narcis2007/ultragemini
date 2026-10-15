@@ -10,7 +10,7 @@ import { addSecrets, compact } from '../plugins/ultragemini/scripts/lib/output.m
 const secret = 'r4-private/key~suffix';
 const otherSecret = 'r4-other/key~suffix';
 const uploadUrl = 'https://uploads.invalid/resumable/session?upload_id=r4-session~marker/part';
-const safeAncestor = '/[REDACTED_UPLOAD_URL]/[REDACTED]';
+const safePath = '[REDACTED_PATH]';
 const escape = (value) => value.replaceAll('~', '~0').replaceAll('/', '~1');
 const timeMap = { clip: { windowStartSec: 0, windowEndSec: 10, proxyDurationSec: 10.02, proxyVideoFps: 30 } };
 const nested = (leaf) => ({ [uploadUrl]: { [secret]: leaf } });
@@ -45,8 +45,8 @@ test('invalid media diagnostic paths redact names before escaping and keep disti
   };
   const error = failure(() => mapTimes(value, [], timeMap), 'semantic_invalid');
   const expected = [
-    { path: safeAncestor + '/media_id', mediaId: 'unknown-first' },
-    { path: safeAncestor + '/media_id', mediaId: 'unknown-second' },
+    { path: safePath, mediaId: 'unknown-first' },
+    { path: safePath, mediaId: 'unknown-second' },
   ];
   assert.deepEqual(error.details.mediaReferences, expected);
   const emitted = await compact({ ultragemini: 1, ok: false, details: error.details });
@@ -84,11 +84,9 @@ test('CLI detail.json contains markers for URL and credential ancestor names', a
     assert.equal(response.json.error.kind, kind);
     const text = await fs.readFile(response.json.detailFile, 'utf8');
     if (kind === 'semantic_invalid') {
-      assert.deepEqual(JSON.parse(text).details.mediaReferences, [
-        { path: safeAncestor + '/media_id', mediaId: 'invented' },
-      ]);
+      assert.deepEqual(JSON.parse(text).details.mediaReferences, [{ path: safePath, mediaId: 'invented' }]);
     } else {
-      const message = safeAncestor + '/media_id: expected string';
+      const message = safePath + ': expected string';
       assert.equal(response.json.error.message, message);
       assert.deepEqual(JSON.parse(text).details, [message]);
     }
@@ -105,11 +103,11 @@ test('clamping warnings and schema diagnostics sanitize each segment before form
     media: { fixed: 'clip' },
   };
   const mapped = mapTimes(nested({ t: 10.02 }), [binding], timeMap);
-  assert.deepEqual(mapped.warnings, [{ code: 'time_clamped', detail: safeAncestor + '/t' }]);
+  assert.deepEqual(mapped.warnings, [{ code: 'time_clamped', detail: safePath }]);
   assertNoNames(JSON.stringify((await compact({ warnings: mapped.warnings })).warnings));
   const schema = schemaFor({ type: 'object', properties: { t: { type: 'number' } } });
   const error = failure(() => validateValue(nested({ t: 'invalid' }), schema), 'schema_mismatch');
-  assert.equal(error.message, safeAncestor + '/t: expected number');
+  assert.equal(error.message, safePath + ': expected number');
   assert.deepEqual(error.details, [error.message]);
   const missing = failure(
     () =>
