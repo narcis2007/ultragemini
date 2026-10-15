@@ -59,7 +59,6 @@ function validateIndexes(schema, parts) {
     for (const option of schema.anyOf) {
       validateIndexes(option, parts);
     }
-    return;
   }
   const [head, ...rest] = parts;
   requireThat(
@@ -93,13 +92,30 @@ export function localResponseSchema(schema, bindings = []) {
   }
   return out;
 }
-/** Send lean decoding constraints; enforce array bounds locally rather than at the provider. */
-export function providerSchema(schema, bindings = []) {
+/** Send lean constraints with request-scoped media ids; enforce array bounds locally. */
+export function providerSchema(schema, bindings = [], mediaIds = []) {
   const out = localResponseSchema(schema, bindings);
+  const constrain = (node, parts) => {
+    if (!node) {
+      return;
+    }
+    if (!parts.length) {
+      node.enum = [...mediaIds];
+      return;
+    }
+    for (const option of node.anyOf ?? []) {
+      constrain(option, parts);
+    }
+    const [head, ...rest] = parts;
+    constrain(head === '*' ? node.items : node.properties?.[head], rest);
+  };
   const strip = (node) => {
     delete node.minItems;
     delete node.maxItems;
-    for (const child of Object.values(node.properties ?? {})) {
+    for (const [name, child] of Object.entries(node.properties ?? {})) {
+      if (mediaIds.length && mediaReferenceNames.includes(name)) {
+        constrain(child, []);
+      }
       strip(child);
     }
     if (node.items) {
@@ -110,6 +126,13 @@ export function providerSchema(schema, bindings = []) {
     }
   };
   strip(out);
+  if (mediaIds.length) {
+    for (const binding of bindings) {
+      if (binding.media.pointer) {
+        constrain(out, segments(binding.media.pointer));
+      }
+    }
+  }
   return out;
 }
 function matches(root, parts, trail = [], wild = []) {
@@ -133,8 +156,9 @@ const get = (value, parts) =>
   );
 const tolerance = (m) =>
   Math.max(m.proxyVideoFps ? 1 / m.proxyVideoFps : 0, m.audioSampleRate ? 1024 / m.audioSampleRate : 0, 0.02);
-const fail = (message) => {
-  throw new UGError('semantic_invalid', message);
+const mediaReferenceNames = ['clip_id', 'media_id', 'mediaId'];
+const fail = (message, details) => {
+  throw new UGError('semantic_invalid', message, 1, details ? { details } : {});
 };
 /** Check declared times and associations; map a clone once, or revalidate source times. */
 export function mapTimes(
@@ -165,14 +189,35 @@ export function mapTimes(
       fail('invalid time map sampling');
     }
   }
+  const invalidReferences = new Map();
+  const checkReference = (trail) => {
+    const mediaId = get(out, trail);
+    if (!ids.includes(mediaId)) {
+      const path = '/' + trail.map((part) => part.replaceAll('~', '~0').replaceAll('/', '~1')).join('/');
+      invalidReferences.set(path, { path, mediaId });
+    }
+  };
+  const visit = (value, trail = []) => {
+    if (value && typeof value === 'object') {
+      for (const [key, child] of Object.entries(value)) {
+        const path = [...trail, key];
+        if (mediaReferenceNames.includes(key)) {
+          checkReference(path);
+        }
+        visit(child, path);
+      }
+    }
+  };
+  visit(out);
   for (const b of bindings) {
     if (b.media.pointer) {
       for (const { trail } of matches(out, segments(b.media.pointer))) {
-        if (!ids.includes(get(out, trail))) {
-          fail('unknown media reference');
-        }
+        checkReference(trail);
       }
     }
+  }
+  if (invalidReferences.size) {
+    fail('unknown media reference', { mediaReferences: [...invalidReferences.values()] });
   }
   for (const b of bindings) {
     for (const { trail, wild } of matches(out, segments(b.path))) {
@@ -238,17 +283,6 @@ export function mapTimes(
       fail('range start exceeds end');
     }
   }
-  const visit = (value) => {
-    if (value && typeof value === 'object') {
-      for (const [k, v] of Object.entries(value)) {
-        if (['clip_id', 'media_id', 'mediaId'].includes(k) && !ids.includes(v)) {
-          fail('unknown media reference');
-        }
-        visit(v);
-      }
-    }
-  };
-  visit(out);
   if (kind === 'inventory') {
     const records = out.clips ?? out.inventory ?? (Array.isArray(out) ? out : null);
     if (!Array.isArray(records)) {

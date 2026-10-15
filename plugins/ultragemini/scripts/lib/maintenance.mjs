@@ -44,6 +44,12 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
     async () => {
       const snapshot = await active(ctx, { deadline: start + limitMs });
       await afterSnapshot?.();
+      const cleanupScratch = async (r) => {
+        // A malformed result cannot authorize keeping prepared client media indefinitely.
+        if (r.status && (!r.status.retainedPreparation || r.malformedResult)) {
+          await cleanupPrepared(ctx, r.id, new AbortController().signal);
+        }
+      };
       for (const r of snapshot.runs) {
         if (Date.now() - start >= limitMs) {
           break;
@@ -62,12 +68,14 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
               await ctx.write(path.join(r.dir, 'status.json'), r.status);
               report.repaired.push(r.id);
             } else {
+              r.malformedResult = true;
               report.deferred = true;
             }
           };
           const existing = await resultMetadata(ctx, r.dir);
           if (existing) {
             await repair(existing);
+            await cleanupScratch(r);
             continue;
           }
           await recoverReservations(ctx, r.id, r.status.invocationId);
@@ -91,6 +99,7 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
           });
           if (!published) {
             await repair((await resultMetadata(ctx, r.dir)) ?? {});
+            await cleanupScratch(r);
             continue;
           }
           r.status.state = 'abandoned';
@@ -99,9 +108,7 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
           report.recovered.push(r.id);
         }
         // Local scratch ownership comes from the run id, never from paths in a persisted manifest.
-        if (r.status && !r.status.retainedPreparation) {
-          await cleanupPrepared(ctx, r.id, new AbortController().signal);
-        }
+        await cleanupScratch(r);
       }
       // Reservations outlive run directories (purge, retention, or an interrupted cleanup).
       const reserved = new Set(openReservations(await readLedger(ctx)).map((e) => e.runId));
@@ -156,7 +163,7 @@ export async function gc(ctx, keyId, { limitMs = Infinity, client, signal, after
         }
       }
       for (const r of snapshot.runs) {
-        if (!r.live && r.status?.state && Date.now() - start < limitMs) {
+        if (!r.live && (r.status?.state || r.malformedResult) && Date.now() - start < limitMs) {
           const days = ctx.policy.retention[r.status.privacy === 'client' ? 'clientRunsDays' : 'runsDays'];
           if (Date.now() - Date.parse(r.status?.startedAt ?? '') > days * 86400000) {
             await remove(ctx.root, r.dir);

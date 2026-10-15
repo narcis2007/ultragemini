@@ -62,6 +62,7 @@ export async function fakeGemini(options = {}) {
   const state = {
     requests: [],
     files: new Map(),
+    deletedFiles: new Map(),
     mediaBytes: new Map(),
     sessions: new Map(),
     attempts: new Map(),
@@ -249,12 +250,28 @@ export async function fakeGemini(options = {}) {
         if (!['GET', 'DELETE'].includes(req.method)) throw new Error('method');
         const name = url.pathname.slice('/v1beta/'.length);
         const file = state.files.get(name);
-        if (!file) return error(404, 'missing file', 'NOT_FOUND');
+        if (!file) {
+          const deleted = state.deletedFiles.get(name);
+          if (req.method === 'GET' && deleted?.polls > 0) {
+            deleted.polls--;
+            return send(200, deleted.file);
+          }
+          const status = options.missingFileStatus ?? 404;
+          return error(status, 'file may not exist', status === 403 ? 'PERMISSION_DENIED' : 'NOT_FOUND');
+        }
         if (req.method === 'DELETE') {
           if (protocol('FAKE_DELETE_FAILED')) return error(503, 'delete failed', 'UNAVAILABLE');
           state.files.delete(name);
           state.mediaBytes.delete(name);
           state.deletes.push(name);
+          state.deletedFiles.set(name, { file, polls: options.deletionVisibilityPolls ?? 0 });
+          if (options.deleteStatus) {
+            return error(
+              options.deleteStatus,
+              'file may not exist',
+              options.deleteStatus === 403 ? 'PERMISSION_DENIED' : 'NOT_FOUND',
+            );
+          }
           return send(200);
         }
         if (!protocol('FAKE_PROCESSING')) file.state = protocol('FAKE_FILE_FAILED') ? 'FAILED' : 'ACTIVE';

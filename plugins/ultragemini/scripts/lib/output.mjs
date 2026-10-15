@@ -2,19 +2,28 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 
 const secrets = new Set();
+let orderedSecrets = [];
+let secretsChanged = false;
 /** Register a secret before reading or persisting user-controlled data. */
 export function addSecrets(...values) {
   for (const value of values.flat()) {
-    if (typeof value === 'string' && value) {
+    if (typeof value === 'string' && value && !secrets.has(value)) {
       secrets.add(value);
+      secretsChanged = true;
     }
   }
 }
 /** Redact credentials and resumable-session URLs from every output channel. */
 export function redact(text) {
+  if (secretsChanged) {
+    orderedSecrets = [...secrets].sort((a, b) => b.length - a.length);
+    secretsChanged = false;
+  }
   let result = String(text);
-  for (const secret of [...secrets].sort((a, b) => b.length - a.length)) {
-    result = result.split(secret).join('[REDACTED]');
+  for (const secret of orderedSecrets) {
+    if (result.includes(secret)) {
+      result = result.split(secret).join('[REDACTED]');
+    }
   }
   return result.replace(/https?:\/\/[^\s"<>\\]*(?:upload|resumable)[^\s"<>\\]*/gi, '[REDACTED_UPLOAD_URL]');
 }

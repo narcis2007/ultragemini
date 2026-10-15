@@ -9,7 +9,11 @@ import { UGError, requireThat } from './errors.mjs';
 export function generateBody(request, contents) {
   const generationConfig = {
     responseMimeType: 'application/json',
-    responseJsonSchema: providerSchema(request.schema, request.timeBindings),
+    responseJsonSchema: providerSchema(
+      request.schema,
+      request.timeBindings,
+      request.media?.map((media) => media.id),
+    ),
     mediaResolution: 'MEDIA_RESOLUTION_' + request.mediaResolution.toUpperCase(),
     maxOutputTokens: request.maxOutputTokens,
   };

@@ -233,6 +233,14 @@ export async function inventory({
       remoteDeleted: Object.assign({}, ...done.map((result) => result.cleanup?.remoteDeleted)),
     },
   };
+  const semanticFailures = results.flatMap((result, index) =>
+    result?.error?.kind === 'semantic_invalid' && result.error.details
+      ? [{ batch: index + 1, ...result.error.details }]
+      : [],
+  );
+  if (semanticFailures.length) {
+    out.semanticDetails = { batches: semanticFailures };
+  }
   if (!successes.length) {
     out.error = new UGError('batch_failed', 'no inventory batch succeeded');
   }

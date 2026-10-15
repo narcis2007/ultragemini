@@ -18,6 +18,7 @@ import { requireThat, strict } from './errors.mjs';
 import { readText } from './files.mjs';
 import { hashSource } from './source.mjs';
 import { accountingDate } from './clock.mjs';
+import { waitForDeletion } from './upload.mjs';
 
 const fold = (text) =>
   normalizeTranscript(text)
@@ -198,24 +199,29 @@ export async function smoke({ projectRoot = process.cwd(), env = process.env, me
       const value = await invoke(cuts, transport);
       const found = value.result?.cuts?.map((cut) => cut.t_s) ?? [];
       let ok = value.ok && [2, 4.5].every((time) => found.some((cut) => Math.abs(cut - time) <= 0.3));
+      const deletionChecks = [];
       if (transport === 'files') {
         const uploads = (await records(ctx)).filter(
           (record) => record.runId === value.runId && record.remoteName,
         );
         ok &&= uploads.length > 0;
         for (const upload of uploads) {
-          try {
-            await client.request('/v1beta/' + upload.remoteName);
-            ok = false;
-          } catch (error) {
-            ok &&= error.provider?.status === 404;
-          }
+          const check = await waitForDeletion(client, upload.remoteName, {
+            interval: env.ULTRAGEMINI_TEST_MODE === '1' ? Number(env.ULTRAGEMINI_TEST_POLL_MS ?? 1000) : 1000,
+          });
+          deletionChecks.push({ name: upload.remoteName, ...check });
+          ok &&= check.gone;
         }
       }
       cases.push({
         name: transport === 'auto' ? 'cuts_inline' : 'cuts_files',
         ok,
-        detail: value.error?.message ?? { cuts: found, cleanup: value.provenance.cleanup },
+        detail: {
+          ...(value.error ? { error: value.error.message } : {}),
+          cuts: found,
+          cleanup: value.provenance.cleanup,
+          ...(transport === 'files' ? { deletionChecks } : {}),
+        },
       });
     }
     if (speech) {

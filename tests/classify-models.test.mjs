@@ -36,11 +36,28 @@ test('dated prices include promotional endpoints; unknown-price budget requests 
   assert.equal(estimate('gemini-4-argon',{inputTokens:1e6,outputTokens:1e6,toolTokens:0},'2026-10-15'),12);
   assert.equal(MODELS['gemini-4-argon'].maxOutput,32768);assert.equal(MODELS['gemini-3.5-transcribe'].endpoint,'interactions');assert.equal(defaults('watch','cuts').thinking,'low');assert.equal(defaults('inventory').maxOutputTokens,16384);
 });
-test('pure usage adapters preserve raw counters, unknown values, and bill thoughts once',()=>{
-  const raw={promptTokenCount:100,candidatesTokenCount:10,thoughtsTokenCount:7,toolUsePromptTokenCount:2},usage=generateUsage(raw);assert.equal(usage.outputTokens,17);assert.equal(usage.thinkingTokens,7);assert.equal(usage.raw,raw);
-  const interaction=interactionUsage({total_input_tokens:20,total_output_tokens:10,total_thought_tokens:3,input_tokens_by_modality:[{modality:'AUDIO',tokens:20}]});assert.equal(interaction.outputTokens,10);assert.equal(interaction.thinkingTokens,3);
-  const missing=generateUsage({promptTokenCount:10});assert.equal(missing.outputTokens,null);assert.ok(missing.unknown.includes('thinkingTokens'));assert.equal(sumUsage([usage,missing]).outputTokens,null);assert.equal(sumUsage([usage,usage]).outputTokens,34);assert.equal(zeroUsage().inputTokens,0);
-  assert.equal(generateUsage(null).inputTokens,null);assert.equal(interactionUsage(null).outputTokens,null);assert.equal(estimate('gemini-4-argon',generateUsage({promptTokenCount:1,candidatesTokenCount:1,thoughtsTokenCount:0}),'2026-10-15'),null);
+test('pure usage adapters preserve raw counters, unknown values, and bill thoughts once', () => {
+  const raw = { promptTokenCount: 100, candidatesTokenCount: 10, thoughtsTokenCount: 7, toolUsePromptTokenCount: 2 };
+  const usage = generateUsage(raw);
+  assert.equal(usage.outputTokens, 17);
+  assert.equal(usage.thinkingTokens, 7);
+  assert.equal(usage.raw, raw);
+  const interaction = interactionUsage({ total_input_tokens: 20, total_output_tokens: 10, total_thought_tokens: 3,
+    input_tokens_by_modality: [{ modality: 'AUDIO', tokens: 20 }] });
+  assert.equal(interaction.outputTokens, 10);
+  assert.equal(interaction.thinkingTokens, 3);
+  const omittedZeros = generateUsage({ promptTokenCount: 10 });
+  assert.equal(omittedZeros.outputTokens, 0);
+  assert.deepEqual(omittedZeros.unknown, []);
+  const missing = generateUsage({});
+  assert.equal(missing.outputTokens, null);
+  assert.ok(missing.unknown.includes('thinkingTokens'));
+  assert.equal(sumUsage([usage, missing]).outputTokens, null);
+  assert.equal(sumUsage([usage, usage]).outputTokens, 34);
+  assert.equal(zeroUsage().inputTokens, 0);
+  assert.equal(generateUsage(null).inputTokens, null);
+  assert.equal(interactionUsage(null).outputTokens, null);
+  assert.equal(estimate('gemini-4-argon', generateUsage({ candidatesTokenCount: 1 }), '2026-10-15'), null);
 });
 test('deadline, total durations, source windows, capacity and budget reserve primitives',()=>{
   const request={kind:'watch',...defaults('watch'),media:[{id:'a',size:1024**3}],task:'x',schema:{type:'object'}},facts={a:{windowSec:60,decodeFactor:0.3}};

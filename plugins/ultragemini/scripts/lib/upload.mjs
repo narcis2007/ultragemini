@@ -1,6 +1,6 @@
 import fs from 'node:fs/promises';
 import { intent, transition, records } from './journal.mjs';
-import { pages, wait } from './rest.mjs';
+import { pages, wait, linkedSignal } from './rest.mjs';
 import { UGError, requireThat } from './errors.mjs';
 
 const chunkBytes = 8 * 1024 * 1024;
@@ -131,16 +131,51 @@ export async function activeFile(client, file, signal, interval = 2000) {
   return { ...file, ...current };
 }
 
-/** Delete a known validated resource; missing resources already satisfy cleanup. */
+/** Delete a journal-owned, validated resource; 403/404 both mean that it may no longer exist. */
 export async function deleteFile(client, name, signal) {
   requireThat(namePattern.test(name), 'invalid remote file name', 'provider_output', 1);
   try {
     await client.request('/v1beta/' + name, { method: 'DELETE', signal, resource: 'file' });
   } catch (error) {
-    if (error.provider?.status !== 404) {
+    if (![403, 404].includes(error.provider?.status)) {
       throw error;
     }
   }
+}
+
+/** Verify a journal-owned deletion for at most ten seconds, retaining every observed HTTP status. */
+export async function waitForDeletion(client, name, { signal, interval = 1000, timeoutMs = 10000 } = {}) {
+  requireThat(namePattern.test(name), 'invalid remote file name', 'provider_output', 1);
+  const timeout = Math.max(1, Math.min(10000, timeoutMs, (client.deadline ?? Infinity) - Date.now()));
+  const linked = linkedSignal(signal, timeout);
+  const statuses = [];
+  try {
+    while (!linked.signal.aborted) {
+      try {
+        const response = await client.request('/v1beta/' + name, { signal: linked.signal, resource: 'file' });
+        statuses.push(response.status);
+      } catch (error) {
+        if (error.provider?.status) {
+          statuses.push(error.provider.status);
+        }
+        if ([403, 404].includes(error.provider?.status)) {
+          return { gone: true, statuses };
+        }
+        if (!error.retryable || linked.signal.aborted) {
+          break;
+        }
+      }
+      await wait(interval, linked.signal);
+    }
+  } catch (error) {
+    if (!linked.signal.aborted) {
+      throw error;
+    }
+  } finally {
+    linked.close();
+  }
+  signal?.throwIfAborted();
+  return { gone: false, statuses };
 }
 
 /** Reconcile one inactive journal record using its remote name or stable display name. */

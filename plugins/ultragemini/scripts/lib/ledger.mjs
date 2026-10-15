@@ -37,7 +37,7 @@ function validateEvent(e) {
   if (e.usage) {
     requireThat(
       Object.keys(e.usage).every((k) =>
-        ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens'].includes(k),
+        ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens', 'cachedInputTokens'].includes(k),
       ) && Object.values(e.usage).every((n) => n === null || (Number.isSafeInteger(n) && n >= 0)),
       'invalid ledger usage',
     );
@@ -138,7 +138,7 @@ export async function ledgerEvent(
       event.eventId = `${group(event)}:${event.type}`;
       if (raw.usage) {
         event.usage = Object.fromEntries(
-          ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens'].map((k) => [
+          ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens', 'cachedInputTokens'].map((k) => [
             k,
             raw.usage[k] ?? null,
           ]),
@@ -200,7 +200,13 @@ export function ledgerUsage(events, runId, invocationId) {
         return unknownUsage();
       }
       const usage = unknownUsage();
-      for (const key of ['inputTokens', 'outputTokens', 'thinkingTokens', 'toolTokens']) {
+      for (const key of [
+        'inputTokens',
+        'outputTokens',
+        'thinkingTokens',
+        'toolTokens',
+        'cachedInputTokens',
+      ]) {
         usage[key] = e.usage?.[key] ?? null;
       }
       return usage;

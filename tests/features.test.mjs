@@ -476,7 +476,8 @@ async function fakeSmokeMedia(dir) {
 }
 
 test('shared smoke exercises all five cases, cost/ledger, optional speech, budget and manifest verification', async (t) => {
-  const s = await fixture(t);
+  const serverOptions = { missingFileStatus: 403, deletionVisibilityPolls: 2 };
+  const s = await fixture(t, serverOptions);
   const speech = path.join(s.dir, 'speech');
   await fs.mkdir(speech);
   const bytes = Buffer.from('UG_SPEECH');
@@ -500,9 +501,18 @@ test('shared smoke exercises all five cases, cost/ledger, optional speech, budge
   assert.ok(result.value.totalCostUsd > 0);
   assert.ok(result.value.ledgerDelta.events > 0);
   assert.equal(s.fake.state.files.size, 0);
+  assert.deepEqual(
+    result.value.cases.find((item) => item.name === 'cuts_files').detail.deletionChecks[0].statuses,
+    [200, 200, 403],
+  );
+  serverOptions.missingFileStatus = 404;
   const skipped = await smoke({ projectRoot: s.projectRoot, env: s.env, mediaFactory: fakeSmokeMedia });
   assert.equal(skipped.exitCode, 0, JSON.stringify(skipped.value));
   assert.match(skipped.value.cases.find((item) => item.skipped).detail, /skipped.*absent/);
+  assert.deepEqual(
+    skipped.value.cases.find((item) => item.name === 'cuts_files').detail.deletionChecks[0].statuses,
+    [200, 200, 404],
+  );
   const before = s.fake.state.requests.length;
   await assert.rejects(
     () =>

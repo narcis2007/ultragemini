@@ -196,14 +196,15 @@ export async function run(options) {
       value.state = 'partial';
     }
   }
-  if (error?.details) {
+  const details = error?.details ?? out.semanticDetails;
+  if (details) {
     const file = path.join(record.dir, 'detail.json'),
-      text = JSON.stringify(clean(error.details));
+      text = JSON.stringify(clean(details));
     await ctx.write(
       file,
       Buffer.byteLength(text) > 1024 * 1024 - 64
         ? { truncated: true, excerpt: text.slice(0, 128 * 1024) }
-        : { details: error.details },
+        : { details },
     );
     value.detailFile = file;
   }

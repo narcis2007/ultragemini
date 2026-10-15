@@ -1,0 +1,13 @@
+{
+  "source": "Observed live during the owner-authorized ultragemini smoke on 2026-10-15",
+  "section": "generateContent usageMetadata, gemini-3.8-flash",
+  "note": "The incident report abbreviates the modality arrays with ellipses. The excerpt preserves that report; usageMetadata contains its exact scalar fields without inventing modality details.",
+  "observedExcerpt": "{\"promptTokenCount\":7688,\"candidatesTokenCount\":115,\"totalTokenCount\":7803,\"cachedContentTokenCount\":5857,\"promptTokensDetails\":[…],\"cacheTokensDetails\":[…],\"serviceTier\":\"standard\"}",
+  "usageMetadata": {
+    "promptTokenCount": 7688,
+    "candidatesTokenCount": 115,
+    "totalTokenCount": 7803,
+    "cachedContentTokenCount": 5857,
+    "serviceTier": "standard"
+  }
+}
