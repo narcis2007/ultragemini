@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "engines": { "node": ">=18" },
-  "scripts": { "test": "node --test tests/", "check": "node tools/check.mjs" },
+  "scripts": {
+    "test": "node --test tests/",
+    "test:media": "node --test media-tests/",
+    "check": "node tools/check.mjs"
+  },
   "license": "Apache-2.0"
 }

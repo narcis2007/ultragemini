@@ -15,12 +15,13 @@ import { backend } from '../plugins/ultragemini/scripts/lib/backend.mjs';
 test('CLI help, strict grammar, all commands emit one bounded JSON line',async t=>{
   const s=await setup(t),help=await s.cli(['--help']);assert.equal(help.code,0);for(const c of ['run','status','cancel','result','doctor','policy','ledger','gc','purge','prep','frames'])assert.ok(help.json.commands.some(x=>x.startsWith(c)));
   for(const args of [['oops'],['run'],['run','--request'],['--help','extra'],['status'],['gc','--unknown'],['purge','--all-client','--run','some-run'],['ledger','--since','2026-02-31'],['ledger','--since','2026-13-01']])assert.equal((await s.cli(args)).code,2,args.join(' '));
-  for(const args of [['doctor','--catalog'],['doctor','--smoke'],['prep'],['frames']]){const r=await s.cli(args);assert.equal(r.code,1);assert.equal(r.json.error.kind,'not_implemented');}
+  for(const args of [['doctor','--catalog'],['doctor','--smoke'],['prep']]){const r=await s.cli(args);assert.equal(r.code,1);assert.equal(r.json.error.kind,'not_implemented');}
+  assert.equal((await s.cli(['frames'])).code,2);
   const d=await s.cli(['doctor']);assert.ok([0,4].includes(d.code));assert.equal(d.json.modelCallMade,false);assert.ok(d.json.checks.node.ok);assert.ok(d.json.checks.homeWritable);
   assert.equal((await s.cli(['policy','show'])).code,0);assert.equal((await s.cli(['ledger'])).code,0);assert.equal((await s.cli(['gc'])).code,0);
 });
 test('policy init/check template, missing/invalid policies, client authorization and dedicated credentials',async t=>{
-  const s=await setup(t),dir=path.join(s.dir,'ug m1 țest');await fs.mkdir(dir);const init=await s.cli(['policy','init','--project-root',dir]);assert.equal(init.code,0);assert.equal(init.json.policy.defaultPrivacy,'client');assert.equal(init.json.policy.clientFootage.allowed,false);assert.equal((await s.cli(['policy','check','--project-root',dir])).code,0);assert.equal((await s.cli(['policy','init','--project-root',dir])).code,3);
+  const s=await setup(t),dir=path.join(s.dir,'ug m1 țest');await fs.mkdir(dir);const init=await s.cli(['policy','init','--project-root',dir]);assert.equal(init.code,0);assert.equal(Object.hasOwn(init.json.policy,'defaultPrivacy'),false);assert.equal(init.json.policy.clientFootage.allowed,false);assert.equal((await s.cli(['policy','check','--project-root',dir])).code,0);assert.equal((await s.cli(['policy','init','--project-root',dir])).code,3);
   const missing=await s.run({...s.request,projectRoot:s.dir,media:[{...s.request.media[0],path:path.join(s.projectRoot,s.request.media[0].path)}]});assert.equal(missing.code,3);assert.equal(missing.json.error.kind,'policy');
   const client=await s.run({...s.request,privacy:undefined});assert.equal(client.code,3);assert.equal(client.json.error.kind,'privacy');
   s.policy.clientFootage={allowed:true,basis:'recorded consent',approvedBy:'owner',approvedAt:'2026-10-15T00:00:00Z'};s.policy.provider.keyEnv='PROJECT_TEST_KEY';await fs.writeFile(path.join(s.projectRoot,'.ultragemini/policy.json'),JSON.stringify(s.policy));
@@ -29,7 +30,7 @@ test('policy init/check template, missing/invalid policies, client authorization
 });
 test('echo backend cannot run outside test mode; API stub fails clearly',async t=>{
   const s=await setup(t),file=await s.save();const denied=await s.cli(['run','--request',file],{env:{...s.env,ULTRAGEMINI_TEST_MODE:'0'}});assert.equal(denied.code,2);
-  const api=await s.cli(['run','--request',file],{env:{...s.env,ULTRAGEMINI_BACKEND:'api'}});assert.equal(api.code,1);assert.equal(api.json.error.kind,'not_implemented');
+  await assert.rejects(()=>backend({...s.env,ULTRAGEMINI_BACKEND:'api'}).generate(),{kind:'not_implemented'});
 });
 test('plan-only creates no run, LATEST or ledger; run ids are claimed once',async t=>{
   const s=await setup(t),p=await s.run(s.request,['--plan-only']);assert.equal(p.code,0);assert.ok(p.json.deadlineSec>=60);assert.equal(p.json.cleanupSec,60);assert.equal((await fs.readdir(path.join(s.ctx.dir,'runs'))).length,0);await assert.rejects(()=>fs.access(path.join(s.ctx.dir,'ledger.jsonl')));
@@ -77,8 +78,9 @@ test('cooperative cancel, observable phases and fresh cleanup controller; purge 
 });
 test('stale leases recover as abandoned on run/gc; pending journal and open reservations survive',async t=>{
   const s=await setup(t),run=await claim(s.ctx,'abandoned-1',s.request);await s.ctx.write(path.join(run.dir,'request.json'),s.request);run.status.lease={pid:2147483647,hostname:os.hostname(),heartbeatAt:'2000-01-01T00:00:00Z'};await s.ctx.write(path.join(run.dir,'status.json'),run.status);
+  await fs.mkdir(path.join(run.dir,'media'));await fs.writeFile(path.join(run.dir,'media','clip.mp4'),'abandoned proxy');
   await ledgerEvent(s.ctx,{runId:'abandoned-1',type:'reserve',model:s.request.model??'gemini-3.8-flash',privacy:'non-client',usd:0.1});const kid=await keyId(s.ctx.root,s.env.ULTRAGEMINI_API_KEY),pending=await intent(s.ctx,{runId:'abandoned-1',keyId:kid});
-  assert.equal((await s.run()).code,0);assert.equal((await readJson(path.join(run.dir,'result.json'))).state,'abandoned');assert.equal((await records(s.ctx)).find(r=>r.uploadId===pending.uploadId).state,'abandoned_reconcile');
+  assert.equal((await s.run()).code,0);assert.equal((await readJson(path.join(run.dir,'result.json'))).state,'abandoned');assert.equal((await records(s.ctx)).find(r=>r.uploadId===pending.uploadId).state,'abandoned_reconcile');await assert.rejects(()=>fs.access(path.join(run.dir,'media')));
   const report=await s.cli(['gc']);assert.ok(report.json.pending.some(r=>r.uploadId===pending.uploadId));assert.equal((await readLedger(s.ctx)).filter(e=>e.type==='uncertain'&&e.runId==='abandoned-1').length,1);
   const purged=await s.cli(['purge','--run','abandoned-1']);assert.ok(purged.json.pending.length);assert.ok((await records(s.ctx)).some(r=>r.uploadId===pending.uploadId));
 });

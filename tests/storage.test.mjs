@@ -19,6 +19,27 @@ const worker=(args)=>new Promise((resolve,reject)=>{
   const p=spawn(process.execPath,[path.join(ROOT,'tests/fixtures/journal-writer.mjs'),...args],{windowsHide:true,stdio:['ignore','ignore','pipe']});let err='';p.stderr.on('data',b=>err+=b);const timer=setTimeout(()=>p.kill(),10000);
   p.on('error',reject);p.on('close',code=>{clearTimeout(timer);code===0?resolve():reject(new Error(err));});
 });
+test('junction ancestors above storage are allowed; links below storage remain refused', async t => {
+  const s = await setup(t);
+  const real = path.join(s.dir, 'redirected-profile');
+  const alias = path.join(s.dir, 'profile-junction');
+  await fs.mkdir(real);
+  await fs.symlink(real, alias, process.platform === 'win32' ? 'junction' : 'dir');
+  const root = path.join(alias, 'storage');
+  await fs.mkdir(root);
+  const target = await contained(root, 'private.json');
+  await atomic(root, target, { ok: true });
+  assert.equal((await readJson(target)).ok, true);
+  const below = path.join(root, 'escape');
+  await fs.symlink(real, below, process.platform === 'win32' ? 'junction' : 'dir');
+  try {
+    await assert.rejects(() => contained(root, 'escape', 'source'), { kind: 'path' });
+    await assert.rejects(() => remove(root, below), { kind: 'path' });
+  } finally {
+    await fs.unlink(below);
+    await fs.unlink(alias);
+  }
+});
 test('atomic writes survive concurrent publication; paths and removals refuse traversal and junctions',async t=>{
   const s=await setup(t),root=s.ctx.root,file=path.join(root,'atomic.json');await Promise.all(Array.from({length:10},(_,i)=>atomic(root,file,{i,data:'ț'.repeat(1000)})));assert.equal(typeof(await readJson(file)).i,'number');
   assert.equal(contains(root,root+'-outside'),false);await assert.rejects(()=>contained(root,'..','escape'),{kind:'path'});await assert.rejects(()=>remove(root,root),{kind:'path'});

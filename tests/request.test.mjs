@@ -42,7 +42,7 @@ test('kind rules, presets placeholder only in test mode, transcribe languages an
 });
 test('strict policy bounds and privacy authorization',async t=>{
   const p=template();assert.equal(validatePolicy(p),p);assert.throws(()=>privacyGate(p,'client'),{kind:'privacy'});privacyGate(p,'non-client');
-  const cases=[{unknown:1},{projectId:123},{projectId:'../escape'},{projectId:'x'.repeat(42)},{version:2},{defaultPrivacy:'public'}];for(const c of cases)assert.throws(()=>validatePolicy({...p,...c}),{kind:'policy'});
+  const cases=[{unknown:1},{projectId:123},{projectId:'../escape'},{projectId:'x'.repeat(42)},{version:2},{defaultPrivacy:'client'}];for(const c of cases)assert.throws(()=>validatePolicy({...p,...c}),{kind:'policy'});
   for(const [k,values]of Object.entries({keyEnv:['GOOGLE_API_KEY','GEMINI_API_KEY','lowercase','A'.repeat(65)],googleProject:['x'.repeat(101)],billing:['paid'],kind:['vertex']}))for(const v of values)assert.throws(()=>validatePolicy({...p,provider:{...p.provider,[k]:v}}),{kind:'policy'});
   for(const [k,max]of Object.entries({runsDays:365,cacheDays:365,clientRunsDays:30,clientCacheDays:30}))for(const v of [0,max+1,1.5])assert.throws(()=>validatePolicy({...p,retention:{...p.retention,[k]:v}}));
   for(const [k,lo,hi]of [['perRunUsd',0.01,50],['perDayUsd',0.01,500]])for(const v of [lo-0.001,hi+0.001])assert.throws(()=>validatePolicy({...p,budgets:{...p.budgets,[k]:v}}));

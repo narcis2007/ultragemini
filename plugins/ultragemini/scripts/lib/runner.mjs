@@ -16,69 +16,248 @@ import { sumUsage, zeroUsage } from './usage.mjs';
 import { envelope } from './envelope.mjs';
 import { diagnostic } from './output.mjs';
 import { UGError } from './errors.mjs';
+import { assertPreparedSources } from './prep.mjs';
 
 /** Execute the complete offline core pipeline through a replaceable backend. */
 export async function run(options) {
-  const started=Date.now(),date=new Date(started).toISOString(),root=home();
-  if(options.runId)identifier(options.runId);
-  const raw=await readRequest(options.request),projectRoot=raw?.projectRoot??process.cwd();let policy,policyError;
-  // Load credentials for redaction before interpreting any content-bearing request errors.
-  try{policy=await loadPolicy(projectRoot);}catch(e){policyError=e;}
-  const r=await validateRequest(raw);if(policyError)throw policyError;privacyGate(policy,r.privacy);
-  const origin=providerOrigin(policy),impl=backend();
-  if(r.needsPreset&&impl.name!=='echo')throw new UGError('not_implemented','presets and transcription postprocessing arrive in milestone 4');
-  if(options.planOnly) {
-    const p=plan(r,await facts(r,{testMode:impl.name==='echo'}),date);delete p.inputTokens;delete p.minutes;
-    return {value:{ultragemini:1,runnerVersion:'0.1.0',ok:true,state:'planned',...p},exitCode:0,root};
+  const started = Date.now(),
+    date = new Date(started).toISOString(),
+    root = home();
+  if (options.runId) {
+    identifier(options.runId);
   }
-  const ctx=await project(root,policy),kid=await keyId(root,process.env[policy.provider.keyEnv]);await gc(ctx,kid,{limitMs:5000});
-  const runId=options.runId??newRunId(),record=await claim(ctx,runId,r);diagnostic(`runId: ${runId}`);
-  const controller=new AbortController(),watch=monitor(ctx,record,controller),account=budget(ctx,r,runId,date);
-  let timer=setTimeout(()=>controller.abort(new UGError('timeout','run deadline exceeded')),Math.max(1,(r.timeoutSec??1800)*1000-(Date.now()-started)));
-  let p,timeMap={},warnings=[],result,error,cache={hit:false},cachedUsage=null,modelVersion,attempts=0,usage=zeroUsage(),cleanup;
-  const phase=async name=>{controller.signal.throwIfAborted();await watch.update({phase:name,budget:await account.snapshot()});};
+  const raw = await readRequest(options.request),
+    projectRoot = raw?.projectRoot ?? process.cwd();
+  let policy, policyError;
+  // Load credentials for redaction before interpreting any content-bearing request errors.
   try {
-    await ctx.write(path.join(record.dir,'request.json'),r);await phase('prepare');
-    const prepared=await impl.prepare(r,ctx,runId,kid,controller.signal);timeMap=prepared.timeMap;p=plan(r,prepared.sourceFacts,date);warnings.push(...p.warnings);
-    const remaining=p.deadlineSec*1000-(Date.now()-started);if(remaining<=0)throw new UGError('timeout','run deadline exceeded');
-    clearTimeout(timer);timer=setTimeout(()=>controller.abort(new UGError('timeout','run deadline exceeded')),remaining);
-    const key=cacheKey(cacheIdentity(r,policy.projectId,origin+':'+impl.name,timeMap));await watch.update({cacheKeysInUse:[key]});
-    const validate=analysis=>{validateValue(analysis,r.schema);return mapTimes(analysis,r.timeBindings,timeMap,{mapped:true,kind:r.kind}).analysis;};
-    const hit=r.cache==='use'?await cacheRead(ctx,key,r.privacy,validate):null;
-    if(hit) {
-      result=validate(hit.analysis);modelVersion=hit.modelVersion;cachedUsage=hit.usage;cache={hit:true,sourceRunId:hit.sourceRunId,ageSec:(Date.now()-Date.parse(hit.createdAt))/1000};
-      await ledgerEvent(ctx,{runId,type:'cache_hit',model:r.model,privacy:r.privacy,usd:0});
+    policy = await loadPolicy(projectRoot);
+  } catch (e) {
+    policyError = e;
+  }
+  const r = await validateRequest(raw);
+  if (policyError) {
+    throw policyError;
+  }
+  privacyGate(policy, r.privacy);
+  const origin = providerOrigin(policy),
+    impl = backend();
+  if (r.needsPreset && impl.name !== 'echo') {
+    throw new UGError('not_implemented', 'presets and transcription postprocessing arrive in milestone 4');
+  }
+  if (options.planOnly) {
+    const sourceFacts = await facts(r, { testMode: impl.name === 'echo' });
+    const p = plan(r, sourceFacts, date);
+    delete p.inputTokens;
+    delete p.minutes;
+    return {
+      value: {
+        ultragemini: 1,
+        runnerVersion: '0.1.0',
+        ok: true,
+        state: 'planned',
+        ...p,
+        media: r.media.map((m) => ({
+          id: m.id,
+          durationSec: sourceFacts[m.id].durationSec,
+          windowStartSec: m.startSec,
+          windowEndSec: m.endSec,
+        })),
+      },
+      exitCode: 0,
+      root,
+    };
+  }
+  const ctx = await project(root, policy),
+    kid = await keyId(root, process.env[policy.provider.keyEnv]);
+  await gc(ctx, kid, { limitMs: 5000 });
+  const runId = options.runId ?? newRunId(),
+    record = await claim(ctx, runId, r);
+  diagnostic(`runId: ${runId}`);
+  const controller = new AbortController(),
+    watch = monitor(ctx, record, controller),
+    account = budget(ctx, r, runId, date);
+  let timer = setTimeout(
+    () => controller.abort(new UGError('timeout', 'run deadline exceeded')),
+    Math.max(1, (r.timeoutSec ?? 1800) * 1000 - (Date.now() - started)),
+  );
+  let p,
+    timeMap = {},
+    warnings = [],
+    result,
+    error,
+    cache = { hit: false },
+    cachedUsage = null,
+    modelVersion,
+    attempts = 0,
+    usage = zeroUsage(),
+    cleanup;
+  const phase = async (name) => {
+    controller.signal.throwIfAborted();
+    await watch.update({ phase: name, budget: await account.snapshot() });
+  };
+  try {
+    await ctx.write(path.join(record.dir, 'request.json'), r);
+    await phase('prepare');
+    const sourceFacts = await facts(r, { testMode: impl.name === 'echo', signal: controller.signal });
+    if (impl.name === 'api') {
+      await ctx.write(path.join(record.dir, 'probe.json'), sourceFacts);
+    }
+    p = plan(r, sourceFacts, date);
+    warnings.push(...p.warnings);
+    const remaining = p.deadlineSec * 1000 - (Date.now() - started);
+    if (remaining <= 0) {
+      throw new UGError('timeout', 'run deadline exceeded');
+    }
+    clearTimeout(timer);
+    timer = setTimeout(() => controller.abort(new UGError('timeout', 'run deadline exceeded')), remaining);
+    const prepared = await impl.prepare(r, ctx, runId, kid, controller.signal, sourceFacts);
+    timeMap = prepared.timeMap;
+    warnings.push(...(prepared.warnings ?? []));
+    const key = cacheKey(cacheIdentity(r, policy.projectId, origin + ':' + impl.name, timeMap));
+    await watch.update({ cacheKeysInUse: [key] });
+    const validate = (analysis) => {
+      validateValue(analysis, r.schema);
+      return mapTimes(analysis, r.timeBindings, timeMap, { mapped: true, kind: r.kind }).analysis;
+    };
+    const hit = r.cache === 'use' ? await cacheRead(ctx, key, r.privacy, validate) : null;
+    if (hit) {
+      result = validate(hit.analysis);
+      modelVersion = hit.modelVersion;
+      cachedUsage = hit.usage;
+      cache = {
+        hit: true,
+        sourceRunId: hit.sourceRunId,
+        ageSec: (Date.now() - Date.parse(hit.createdAt)) / 1000,
+      };
+      await ledgerEvent(ctx, { runId, type: 'cache_hit', model: r.model, privacy: r.privacy, usd: 0 });
     } else {
-      await phase('count');await phase('upload');await impl.upload?.(r,ctx,runId,kid);await phase('process');
-      const usages=[];
-      for(let attempt=1;attempt<=4;attempt++) {
-        await phase('generate');const reserved=p.estimatedCostUsd.high;await account.reserve(attempt,reserved);attempts=attempt;await watch.update({budget:await account.snapshot()});let sent=false;
+      await phase('count');
+      if (prepared.artifacts) {
+        await assertPreparedSources(prepared.artifacts);
+      }
+      await phase('upload');
+      await impl.upload?.(r, ctx, runId, kid);
+      await phase('process');
+      const usages = [];
+      for (let attempt = 1; attempt <= 4; attempt++) {
+        await phase('generate');
+        const reserved = p.estimatedCostUsd.high;
+        await account.reserve(attempt, reserved);
+        attempts = attempt;
+        await watch.update({ budget: await account.snapshot() });
+        let sent = false;
         try {
-          const response=await impl.generate(r,{signal:controller.signal,attempt,sent:()=>{sent=true;}});
-          usages.push(response.usage);usage=sumUsage(usages);modelVersion=response.modelVersion;
-          const cost=account.cost(response.usage);await account.outcome(attempt,cost===null?'uncertain':'settle',cost===null?reserved:cost,response.usage);
-          await phase('postprocess');validateValue(response.analysis,providerSchema(r.schema,r.timeBindings));
-          const mapped=mapTimes(response.analysis,r.timeBindings,timeMap,{kind:r.kind});result=mapped.analysis;warnings.push(...mapped.warnings);validateValue(result,r.schema);
-          if(r.cache!=='off')await cacheWrite(ctx,key,{request:r,runId,analysis:result,usage,modelVersion,timeMap});break;
-        } catch(e) {
-          if(controller.signal.aborted)e=controller.signal.reason;
-          await account.outcome(attempt,sent&&!e.certainNoBill?'uncertain':'release',sent&&!e.certainNoBill?reserved:0);
-          if(!e.retryable||attempt>=4||e.maxRetries&&attempt>e.maxRetries)throw e;
-          try{await pause(r.meta.echoBackoffMs??Math.min(30000,1000*2**(attempt-1)),undefined,{signal:controller.signal});}catch{throw controller.signal.reason;}
+          if (prepared.artifacts) {
+            await assertPreparedSources(prepared.artifacts);
+          }
+          const response = await impl.generate(r, {
+            signal: controller.signal,
+            attempt,
+            sent: () => {
+              sent = true;
+            },
+          });
+          usages.push(response.usage);
+          usage = sumUsage(usages);
+          modelVersion = response.modelVersion;
+          const cost = account.cost(response.usage);
+          await account.outcome(
+            attempt,
+            cost === null ? 'uncertain' : 'settle',
+            cost === null ? reserved : cost,
+            response.usage,
+          );
+          await phase('postprocess');
+          validateValue(response.analysis, providerSchema(r.schema, r.timeBindings));
+          const mapped = mapTimes(response.analysis, r.timeBindings, timeMap, { kind: r.kind });
+          result = mapped.analysis;
+          warnings.push(...mapped.warnings);
+          validateValue(result, r.schema);
+          if (r.cache !== 'off') {
+            await cacheWrite(ctx, key, { request: r, runId, analysis: result, usage, modelVersion, timeMap });
+          }
+          break;
+        } catch (e) {
+          if (controller.signal.aborted) {
+            e = controller.signal.reason;
+          }
+          await account.outcome(
+            attempt,
+            sent && !e.certainNoBill ? 'uncertain' : 'release',
+            sent && !e.certainNoBill ? reserved : 0,
+          );
+          if (!e.retryable || attempt >= 4 || (e.maxRetries && attempt > e.maxRetries)) {
+            throw e;
+          }
+          try {
+            await pause(r.meta.echoBackoffMs ?? Math.min(30000, 1000 * 2 ** (attempt - 1)), undefined, {
+              signal: controller.signal,
+            });
+          } catch {
+            throw controller.signal.reason;
+          }
         }
       }
     }
-    if(!r.timeBindings.length)warnings.push({code:'times_not_mapped',detail:'no bindings; times are unchanged'});
-  } catch(e) {error=controller.signal.aborted?controller.signal.reason:e;}
-  finally {
-    clearTimeout(timer);await watch.update({phase:'cleanup',budget:await account.snapshot()});
-    const fresh=new AbortController(),cleanupTimer=setTimeout(()=>fresh.abort(new UGError('timeout','cleanup deadline exceeded')),60000);
-    try{cleanup=await impl.cleanup(r,ctx,runId,fresh.signal);}catch(e){warnings.push({code:'cleanup_failed',detail:e.message});}finally{clearTimeout(cleanupTimer);await watch.stop();}
+    if (!r.timeBindings.length) {
+      warnings.push({ code: 'times_not_mapped', detail: 'no bindings; times are unchanged' });
+    }
+  } catch (e) {
+    error = controller.signal.aborted ? controller.signal.reason : e;
+  } finally {
+    clearTimeout(timer);
+    await watch.update({ phase: 'cleanup', budget: await account.snapshot() });
+    const fresh = new AbortController(),
+      cleanupTimer = setTimeout(
+        () => fresh.abort(new UGError('timeout', 'cleanup deadline exceeded')),
+        60000,
+      );
+    try {
+      cleanup = await impl.cleanup(r, ctx, runId, fresh.signal);
+    } catch (e) {
+      warnings.push({ code: 'cleanup_failed', detail: e.message });
+    } finally {
+      clearTimeout(cleanupTimer);
+      await watch.stop();
+    }
   }
-  if(controller.signal.aborted&&!error)error=controller.signal.reason;
-  const value=envelope(r,runId,policy,{result,timeMap,usage,cachedUsage,cost:await account.snapshot(),cache,attempts,started,warnings,modelVersion,error});
-  if(cleanup)value.provenance.cleanup=cleanup;
-  if(error?.details){const file=path.join(record.dir,'detail.json'),text=JSON.stringify(error.details);await ctx.write(file,Buffer.byteLength(text)>1024*1024-64?{truncated:true,excerpt:text.slice(0,128*1024)}:{details:error.details});value.detailFile=file;}
-  await ctx.write(path.join(record.dir,'result.json'),value);await ctx.write(path.join(record.dir,'status.json'),{...record.status,state:value.state,cacheKeysInUse:[],budget:await account.snapshot()});
-  return {value,exitCode:error?.exitCode??(error?1:0),root,runDir:record.dir,write:ctx.write};
+  if (controller.signal.aborted && !error) {
+    error = controller.signal.reason;
+  }
+  const value = envelope(r, runId, policy, {
+    result,
+    timeMap,
+    usage,
+    cachedUsage,
+    cost: await account.snapshot(),
+    cache,
+    attempts,
+    started,
+    warnings,
+    modelVersion,
+    error,
+  });
+  if (cleanup) {
+    value.provenance.cleanup = cleanup;
+  }
+  if (error?.details) {
+    const file = path.join(record.dir, 'detail.json'),
+      text = JSON.stringify(error.details);
+    await ctx.write(
+      file,
+      Buffer.byteLength(text) > 1024 * 1024 - 64
+        ? { truncated: true, excerpt: text.slice(0, 128 * 1024) }
+        : { details: error.details },
+    );
+    value.detailFile = file;
+  }
+  await ctx.write(path.join(record.dir, 'result.json'), value);
+  await ctx.write(path.join(record.dir, 'status.json'), {
+    ...record.status,
+    state: value.state,
+    cacheKeysInUse: [],
+    budget: await account.snapshot(),
+  });
+  return { value, exitCode: error?.exitCode ?? (error ? 1 : 0), root, runDir: record.dir, write: ctx.write };
 }

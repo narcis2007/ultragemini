@@ -5,3 +5,4 @@ import './schema-time.test.mjs';
 import './classify-models.test.mjs';
 import './storage.test.mjs';
 import './pipeline.test.mjs';
+import './media-core.test.mjs';

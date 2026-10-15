@@ -7,45 +7,138 @@ import { atomic, readJson } from './files.mjs';
 import { UGError } from './errors.mjs';
 
 /** Open a policy-selected project namespace. */
-export async function project(root,policy) {
-  const dir=await directory(root,'projects',policy.projectId);for(const name of ['runs','cache','journal'])await directory(root,dir,name);
-  return {root,dir,policy,write:(file,value)=>atomic(root,file,value)};
+export async function project(root, policy) {
+  const dir = await directory(root, 'projects', policy.projectId);
+  for (const name of ['runs', 'cache', 'journal']) {
+    await directory(root, dir, name);
+  }
+  return { root, dir, policy, write: (file, value) => atomic(root, file, value) };
 }
 /** Resolve a validated run identifier under its project. */
-export async function runDir(ctx,id) {return contained(ctx.root,ctx.dir,'runs',identifier(id));}
+export async function runDir(ctx, id) {
+  return contained(ctx.root, ctx.dir, 'runs', identifier(id));
+}
 /** Generate an all-lowercase discoverable id. */
-export function newRunId() {return new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d{3}Z/,'z').replace('T','t')+'-'+randomBytes(3).toString('hex');}
+export function newRunId() {
+  return (
+    new Date()
+      .toISOString()
+      .replace(/[-:]/g, '')
+      .replace(/\.\d{3}Z/, 'z')
+      .replace('T', 't') +
+    '-' +
+    randomBytes(3).toString('hex')
+  );
+}
 /** Claim without overwriting any existing run state. */
-export async function claim(ctx,id,request) {
-  const dir=await runDir(ctx,id);
-  try{await fs.mkdir(dir,{mode:0o700});}catch(e){if(e.code==='EEXIST')throw new UGError('run_id_conflict','run id already exists',2);throw e;}
-  await atomic(ctx.root,path.join(ctx.dir,'LATEST'),id,false);
-  const now=new Date().toISOString(),status={runId:id,projectId:ctx.policy.projectId,kind:request.kind,privacy:request.privacy,phase:'validate',startedAt:now,updatedAt:now,lease:{pid:process.pid,hostname:os.hostname(),heartbeatAt:now},cacheKeysInUse:[],batches:{total:1,done:0,failed:0},budget:{reservedUsd:0,settledUsd:0,uncertainUsd:0}};
-  await ctx.write(path.join(dir,'status.json'),status);return {dir,status};
+export async function claim(ctx, id, request) {
+  const dir = await runDir(ctx, id);
+  try {
+    await fs.mkdir(dir, { mode: 0o700 });
+  } catch (e) {
+    if (e.code === 'EEXIST') {
+      throw new UGError('run_id_conflict', 'run id already exists', 2);
+    }
+    throw e;
+  }
+  await atomic(ctx.root, path.join(ctx.dir, 'LATEST'), id, false);
+  const now = new Date().toISOString(),
+    status = {
+      runId: id,
+      projectId: ctx.policy.projectId,
+      kind: request.kind,
+      privacy: request.privacy,
+      phase: 'validate',
+      startedAt: now,
+      updatedAt: now,
+      lease: { pid: process.pid, hostname: os.hostname(), heartbeatAt: now },
+      cacheKeysInUse: [],
+      batches: { total: 1, done: 0, failed: 0 },
+      budget: { reservedUsd: 0, settledUsd: 0, uncertainUsd: 0 },
+    };
+  await ctx.write(path.join(dir, 'status.json'), status);
+  return { dir, status };
 }
 /** A fresh heartbeat or an extant owner keeps a run protected from cleanup. */
-export function liveLease(status,now=Date.now()) {
-  if(!status||status.state)return false;
-  if(!status.lease)return true;
-  if(now-Date.parse(status.lease.heartbeatAt)<=60000)return true;
-  if(status.lease.hostname!==os.hostname())return true;
-  try{process.kill(status.lease.pid,0);return true;}catch(e){return e.code!=='ESRCH';}
+export function liveLease(status, now = Date.now()) {
+  if (!status || status.state) {
+    return false;
+  }
+  if (!status.lease) {
+    return true;
+  }
+  if (now - Date.parse(status.lease.heartbeatAt) <= 60000) {
+    return true;
+  }
+  if (status.lease.hostname !== os.hostname()) {
+    return true;
+  }
+  try {
+    process.kill(status.lease.pid, 0);
+    return true;
+  } catch (e) {
+    return e.code !== 'ESRCH';
+  }
 }
 /** Serialize phase updates with heartbeat writes. */
-export function monitor(ctx,run,controller) {
-  let queue=Promise.resolve(),stopped=false;
-  const update=changes=>{queue=queue.then(async()=>{Object.assign(run.status,changes);const now=new Date().toISOString();run.status.updatedAt=now;run.status.lease.heartbeatAt=now;await ctx.write(path.join(run.dir,'status.json'),run.status);});return queue;};
-  const beat=setInterval(()=>{if(!stopped)update({}).catch(e=>controller.abort(e));},10000);
-  const cancel=setInterval(()=>{fs.lstat(path.join(run.dir,'cancel')).then(()=>controller.abort(new UGError('cancelled','run cancelled',5))).catch(e=>{if(e.code!=='ENOENT')controller.abort(e);});},500);
-  const signal=()=>controller.abort(new UGError('cancelled','run cancelled by signal',5));
-  for(const name of ['SIGINT','SIGTERM',...(process.platform==='win32'?['SIGBREAK']:[])])process.on(name,signal);
-  return {update,stop:async()=>{stopped=true;clearInterval(beat);clearInterval(cancel);for(const name of ['SIGINT','SIGTERM','SIGBREAK'])process.removeListener(name,signal);await queue;}};
+export function monitor(ctx, run, controller) {
+  let queue = Promise.resolve(),
+    stopped = false;
+  const update = (changes) => {
+    queue = queue.then(async () => {
+      Object.assign(run.status, changes);
+      const now = new Date().toISOString();
+      run.status.updatedAt = now;
+      run.status.lease.heartbeatAt = now;
+      await ctx.write(path.join(run.dir, 'status.json'), run.status);
+    });
+    return queue;
+  };
+  const beat = setInterval(() => {
+    if (!stopped) {
+      update({}).catch((e) => controller.abort(e));
+    }
+  }, 10000);
+  const cancel = setInterval(() => {
+    fs.lstat(path.join(run.dir, 'cancel'))
+      .then(() => controller.abort(new UGError('cancelled', 'run cancelled', 5)))
+      .catch((e) => {
+        if (e.code !== 'ENOENT') {
+          controller.abort(e);
+        }
+      });
+  }, 500);
+  const signal = () => controller.abort(new UGError('cancelled', 'run cancelled by signal', 5));
+  for (const name of ['SIGINT', 'SIGTERM', ...(process.platform === 'win32' ? ['SIGBREAK'] : [])]) {
+    process.on(name, signal);
+  }
+  return {
+    update,
+    stop: async () => {
+      stopped = true;
+      clearInterval(beat);
+      clearInterval(cancel);
+      for (const name of ['SIGINT', 'SIGTERM', 'SIGBREAK']) {
+        process.removeListener(name, signal);
+      }
+      await queue;
+    },
+  };
 }
 /** Read records only through generated, contained paths. */
-export async function runRecord(ctx,id,name='status.json') {
-  const dir=await runDir(ctx,id);const value=await readJson(await contained(ctx.root,dir,name),true);if(!value)throw new UGError('unknown_run','run record not found',2);return {value,dir};
+export async function runRecord(ctx, id, name = 'status.json') {
+  const dir = await runDir(ctx, id);
+  const value = await readJson(await contained(ctx.root, dir, name), true);
+  if (!value) {
+    throw new UGError('unknown_run', 'run record not found', 2);
+  }
+  return { value, dir };
 }
 /** Request cooperative cancellation without altering a completed result. */
-export async function cancelRun(ctx,id) {
-  const {value,dir}=await runRecord(ctx,id);if(!value.state)await atomic(ctx.root,path.join(dir,'cancel'),'cancel',false);return {runId:id,state:value.state??'cancelling'};
+export async function cancelRun(ctx, id) {
+  const { value, dir } = await runRecord(ctx, id);
+  if (!value.state) {
+    await atomic(ctx.root, path.join(dir, 'cancel'), 'cancel', false);
+  }
+  return { runId: id, state: value.state ?? 'cancelling' };
 }
