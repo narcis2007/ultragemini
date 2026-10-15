@@ -1,0 +1,32 @@
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+
+# Logs and scratch
+*.log
+tmp/
+.tmp/
+
+# Node
+node_modules/
+
+# Never commit media or secrets
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.mp3
+*.wav
+*.flac
+*.m4a
+.env
+.env.*
+
+# Local Claude Code state
+.claude/settings.json
+.claude/settings.local.json
+.claude/*.local.json
+.claude/*.local.md
