@@ -1,4 +1,5 @@
 // Adapted from ultracodex (Apache-2.0), Copyright 2026 KingGyuSuh and Narcis Ciobotariu.
+import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run } from './lib/runner.mjs';
@@ -238,6 +239,15 @@ export async function main(argv = process.argv.slice(2)) {
   }
   return exitCode;
 }
-if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+// True when node started this file. Compares real paths: through a symlink or a Windows junction, argv[1] keeps the
+// link's path while import.meta.url is the real one, and the script then did nothing and exited 0.
+function isMainModule() {
+  try {
+    return fs.realpathSync(process.argv[1]) === fs.realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+}
+if (isMainModule()) {
   process.exitCode = await main();
 }
